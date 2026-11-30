@@ -1,0 +1,47 @@
+name: Setup Rust
+description: Install the Rust toolchain pinned in rust-toolchain.toml (optional extra components and targets). Run actions/checkout in the job before this local composite action.
+
+# rust-toolchain.toml is the single source of truth for the Rust version.
+# Local cargo/rustc calls and this action both use it, so CI never drifts from local dev.
+
+inputs:
+  components:
+    description: Comma-separated components to install (the components listed in rust-toolchain.toml are not installed by CI unless passed here)
+    required: false
+    default: ""
+  targets:
+    description: Comma-separated extra targets to install (cross-builds)
+    required: false
+    default: ""
+
+outputs:
+  channel:
+    description: Toolchain channel read from rust-toolchain.toml
+    value: ${{ steps.channel.outputs.channel }}
+
+runs:
+  using: composite
+  steps:
+    - name: Read toolchain channel
+      id: channel
+      shell: bash
+      run: |
+        set -euo pipefail
+        toolchain_file="${GITHUB_WORKSPACE:?}/rust-toolchain.toml"
+        channel=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' "$toolchain_file")
+        if [[ -z "$channel" ]]; then
+          echo "::error file=rust-toolchain.toml::Could not read the [toolchain] channel"
+          exit 1
+        fi
+        echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+    - name: Install Rust ${{ steps.channel.outputs.channel }}
+      uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      with:
+        toolchain: ${{ steps.channel.outputs.channel }}
+        components: ${{ inputs.components }}
+        targets: ${{ inputs.targets }}
+
+    - name: Show active toolchain
+      shell: bash
+      run: rustc --version --verbose
