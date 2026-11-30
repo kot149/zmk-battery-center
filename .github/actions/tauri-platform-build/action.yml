@@ -40,9 +40,11 @@ runs:
         no-cache: ${{ inputs.cache != 'true' }}
 
     - name: Setup Rust (version pinned by rust-toolchain.toml)
-      uses: $/.github/actions/setup-rust
+      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2
       with:
-        targets: ${{ inputs.rust-extra-targets }}
+        target: ${{ inputs.rust-extra-targets }}
+        cache: false
+        build-warnings: ""
 
     - name: install dependencies (ubuntu x64 only)
       if: ${{ inputs.ubuntu-deps == 'x64' }}
