@@ -7,7 +7,7 @@ This guide covers local development, testing, and implementation conventions for
 ### Prerequisites
 
 - [Bun](https://bun.sh/) for the frontend and project scripts.
-- [Rustup](https://rustup.rs/) with the stable Rust toolchain.
+- [Rustup](https://rustup.rs/). The Rust version is pinned in [`rust-toolchain.toml`](../rust-toolchain.toml); rustup installs that toolchain automatically, so `cargo` and `rustc` in this repository always use the same version as CI. To bump it, change `channel` there and nothing else.
 - Platform-specific dependencies for Tauri v2. Follow the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your operating system. On Ubuntu, the packages used in [CI](../.github/workflows/ci.yml) are `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, and `patchelf`.
 
 ### First run

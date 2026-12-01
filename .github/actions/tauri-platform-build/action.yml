@@ -39,18 +39,12 @@ runs:
         bun-version: "1.3.14"
         no-cache: ${{ inputs.cache != 'true' }}
 
-    - name: install Rust stable (with extra targets)
-      if: ${{ inputs.rust-extra-targets != '' }}
-      uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+    - name: Setup Rust (version pinned by rust-toolchain.toml)
+      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2
       with:
-        toolchain: stable
-        targets: ${{ inputs.rust-extra-targets }}
-
-    - name: install Rust stable
-      if: ${{ inputs.rust-extra-targets == '' }}
-      uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-      with:
-        toolchain: stable
+        target: ${{ inputs.rust-extra-targets }}
+        cache: false
+        build-warnings: ""
 
     - name: install dependencies (ubuntu x64 only)
       if: ${{ inputs.ubuntu-deps == 'x64' }}
