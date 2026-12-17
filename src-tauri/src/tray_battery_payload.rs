@@ -1,8 +1,8 @@
-#[cfg(any(target_os = "macos", test))]
-use crate::monitor::MonitorBatteryInfo;
 use crate::monitor::MonitorSnapshot;
+#[cfg(any(target_os = "macos", windows, test))]
+use crate::monitor::{MonitorBatteryInfo, MonitorDevice};
 use serde::Deserialize;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 use std::collections::HashMap;
 use tauri::AppHandle;
 
@@ -27,7 +27,7 @@ pub enum TrayIconComponent {
     BatteryPercent,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
 pub struct TrayBatteryPayload {
@@ -43,7 +43,7 @@ pub struct TrayBatteryPayload {
     pub disconnected: bool,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 fn config_components(config: &serde_json::Value) -> Vec<TrayIconComponent> {
     let components = config
         .get("trayIconComponents")
@@ -51,13 +51,7 @@ fn config_components(config: &serde_json::Value) -> Vec<TrayIconComponent> {
         .map(|values| {
             values
                 .iter()
-                .filter_map(|value| match value.as_str()? {
-                    "appIcon" => Some(TrayIconComponent::AppIcon),
-                    "roleLabel" => Some(TrayIconComponent::RoleLabel),
-                    "batteryIcon" => Some(TrayIconComponent::BatteryIcon),
-                    "batteryPercent" => Some(TrayIconComponent::BatteryPercent),
-                    _ => None,
-                })
+                .filter_map(|value| TrayIconComponent::deserialize(value).ok())
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
@@ -68,61 +62,27 @@ fn config_components(config: &serde_json::Value) -> Vec<TrayIconComponent> {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 fn storage_key(description: Option<&str>) -> &str {
     description.unwrap_or("Central")
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn custom_label(
-    labels: Option<&HashMap<String, String>>,
-    description: Option<&str>,
-) -> Option<String> {
-    labels
-        .and_then(|labels| labels.get(storage_key(description)))
-        .map(|label| label.trim())
-        .filter(|label| !label.is_empty())
-        .map(ToOwned::to_owned)
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn first_uppercase(value: &str) -> String {
-    value
-        .chars()
-        .next()
-        .map(|character| character.to_uppercase().collect::<String>())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_default()
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn info_label(info: Option<&MonitorBatteryInfo>, fallback: &str) -> String {
-    let Some(description) = info.and_then(|info| info.user_description.as_deref()) else {
-        return first_uppercase(fallback);
-    };
-    let trimmed = description.trim();
-    let mut characters = trimmed.chars();
-    match (characters.next(), characters.next()) {
-        (Some(character), None) => character.to_uppercase().collect(),
-        _ if trimmed.eq_ignore_ascii_case("central") => "C".to_string(),
-        _ if trimmed.eq_ignore_ascii_case("peripheral") => "P".to_string(),
-        _ => first_uppercase(trimmed),
-    }
-}
-
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 fn glyph_for_info(
     info: Option<&MonitorBatteryInfo>,
-    fallback: &str,
+    fallback: char,
     labels: Option<&HashMap<String, String>>,
 ) -> String {
-    if let Some(custom) = custom_label(
-        labels,
-        info.and_then(|info| info.user_description.as_deref()),
-    ) {
-        return first_uppercase(&custom);
-    }
-    info_label(info, fallback)
+    let description = info.and_then(|info| info.user_description.as_deref());
+    let custom = labels.and_then(|labels| labels.get(storage_key(description)));
+    custom
+        .map(|label| label.trim())
+        .filter(|label| !label.is_empty())
+        .or(description)
+        .and_then(|label| label.trim().chars().next())
+        .and_then(|c| c.to_uppercase().next())
+        .unwrap_or(fallback)
+        .to_string()
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -140,7 +100,14 @@ pub fn payload_from_snapshot(snapshot: &MonitorSnapshot) -> TrayBatteryPayload {
             disconnected: false,
         };
     };
+    device_payload(device, components)
+}
 
+#[cfg(any(target_os = "macos", windows, test))]
+fn device_payload(
+    device: &MonitorDevice,
+    components: Vec<TrayIconComponent>,
+) -> TrayBatteryPayload {
     let first = device.battery_infos.first();
     let second = device.battery_infos.get(1);
     match device.battery_infos.len() {
@@ -152,7 +119,7 @@ pub fn payload_from_snapshot(snapshot: &MonitorSnapshot) -> TrayBatteryPayload {
             peripheral_percent: None,
             central_label: Some(glyph_for_info(
                 None,
-                "Central",
+                'C',
                 device.battery_part_labels.as_ref(),
             )),
             peripheral_label: None,
@@ -166,7 +133,7 @@ pub fn payload_from_snapshot(snapshot: &MonitorSnapshot) -> TrayBatteryPayload {
             peripheral_percent: None,
             central_label: Some(glyph_for_info(
                 first,
-                "Central",
+                'C',
                 device.battery_part_labels.as_ref(),
             )),
             peripheral_label: None,
@@ -180,12 +147,12 @@ pub fn payload_from_snapshot(snapshot: &MonitorSnapshot) -> TrayBatteryPayload {
             peripheral_percent: second.and_then(|info| info.battery_level),
             central_label: Some(glyph_for_info(
                 first,
-                "Central",
+                'C',
                 device.battery_part_labels.as_ref(),
             )),
             peripheral_label: Some(glyph_for_info(
                 second,
-                "Peripheral",
+                'P',
                 device.battery_part_labels.as_ref(),
             )),
             disconnected: device.is_disconnected,
@@ -193,12 +160,26 @@ pub fn payload_from_snapshot(snapshot: &MonitorSnapshot) -> TrayBatteryPayload {
     }
 }
 
+#[cfg(any(windows, test))]
+fn taskbar_payload(snapshot: &MonitorSnapshot) -> Option<TrayBatteryPayload> {
+    let device = snapshot.devices.first()?;
+    let components = config_components(&snapshot.config);
+    components
+        .iter()
+        .any(|component| *component != TrayIconComponent::AppIcon)
+        .then(|| device_payload(device, components))
+}
+
 pub fn refresh(app: &AppHandle, snapshot: &MonitorSnapshot) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         crate::tray::update_tray_battery_icon(app.clone(), payload_from_snapshot(snapshot))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        crate::taskbar::refresh(app, snapshot.revision, taskbar_payload(snapshot))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (app, snapshot);
         Ok(())
@@ -208,7 +189,6 @@ pub fn refresh(app: &AppHandle, snapshot: &MonitorSnapshot) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::monitor::MonitorDevice;
     use serde_json::json;
 
     fn snapshot(config: serde_json::Value, devices: Vec<MonitorDevice>) -> MonitorSnapshot {
@@ -241,6 +221,62 @@ mod tests {
             observed_at_unix_ms: Some(1),
             last_read_succeeded: level.is_some(),
         }
+    }
+
+    #[test]
+    fn battery_component_shows_the_taskbar_widget_only_with_a_keyboard() {
+        let mut state = snapshot(json!({"trayIconComponents": ["batteryPercent"]}), vec![]);
+        assert_eq!(taskbar_payload(&state), None);
+        state.devices.push(device(vec![info(Some(37), None)]));
+        assert_eq!(taskbar_payload(&state).unwrap().central_percent, Some(37));
+    }
+
+    #[test]
+    fn taskbar_follows_the_first_keyboard_after_reordering() {
+        let mut second = device(vec![info(Some(82), None)]);
+        second.id = "second".into();
+        let mut state = snapshot(
+            json!({"trayIconComponents": ["batteryPercent"]}),
+            vec![device(vec![info(Some(37), None)]), second],
+        );
+        assert_eq!(taskbar_payload(&state).unwrap().central_percent, Some(37));
+        state.devices.swap(0, 1);
+        assert_eq!(taskbar_payload(&state).unwrap().central_percent, Some(82));
+    }
+
+    #[test]
+    fn app_icon_alone_uses_the_regular_windows_tray() {
+        let mut state = snapshot(
+            json!({"trayIconComponents": ["appIcon"]}),
+            vec![device(vec![info(Some(37), None)])],
+        );
+        assert_eq!(taskbar_payload(&state), None);
+
+        state.config["trayIconComponents"] = json!(["appIcon", "batteryPercent"]);
+        assert_eq!(
+            taskbar_payload(&state).unwrap().components,
+            [
+                TrayIconComponent::AppIcon,
+                TrayIconComponent::BatteryPercent
+            ]
+        );
+    }
+
+    #[test]
+    fn blank_descriptions_use_the_row_role() {
+        let d = device(vec![info(Some(70), Some("")), info(Some(60), Some("  "))]);
+        let payload = payload_from_snapshot(&snapshot(json!({}), vec![d]));
+        assert_eq!(payload.central_label.as_deref(), Some("C"));
+        assert_eq!(payload.peripheral_label.as_deref(), Some("P"));
+    }
+
+    #[test]
+    fn role_is_one_character_even_when_uppercase_expands() {
+        let mut d = device(vec![info(Some(70), None), info(Some(60), Some("ß"))]);
+        d.battery_part_labels = Some(HashMap::from([("Central".into(), "ß".into())]));
+        let payload = payload_from_snapshot(&snapshot(json!({}), vec![d]));
+        assert_eq!(payload.central_label.as_deref(), Some("S"));
+        assert_eq!(payload.peripheral_label.as_deref(), Some("S"));
     }
 
     #[test]

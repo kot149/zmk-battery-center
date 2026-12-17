@@ -10,6 +10,8 @@ mod licenses;
 mod monitor;
 mod notification;
 mod storage;
+#[cfg(windows)]
+mod taskbar;
 mod tray;
 mod tray_battery_payload;
 #[cfg(target_os = "macos")]
@@ -130,6 +132,8 @@ pub fn run() {
             event: tauri::WindowEvent::Destroyed,
             ..
         } if label == "main" => window::on_main_destroyed(app),
+        #[cfg(windows)]
+        tauri::RunEvent::Exit => taskbar::shutdown(),
         _ => {}
     });
 }

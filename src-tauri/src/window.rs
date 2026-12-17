@@ -29,7 +29,14 @@ fn position_main_window(app: &AppHandle, window: &WebviewWindow) -> tauri::Resul
         .tray_position_known
         .load(Ordering::Relaxed)
     {
+        #[cfg(windows)]
+        let size = window.outer_size()?;
         window.move_window(Position::TrayCenter)?;
+        // Windows can resize the popup during a move across monitors with different DPI.
+        #[cfg(windows)]
+        if window.outer_size()? != size {
+            window.move_window(Position::TrayCenter)?;
+        }
     } else {
         window.center()?;
     }
