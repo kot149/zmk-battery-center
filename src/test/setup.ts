@@ -11,6 +11,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 vi.mock("@tauri-apps/plugin-os", () => ({
   platform: vi.fn(() => "windows"),
+  version: vi.fn(() => "10.0.22631"),
 }));
 
 vi.mock("@tauri-apps/plugin-store", () => ({

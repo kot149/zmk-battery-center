@@ -27,7 +27,6 @@ vi.mock("@/utils/window", () => ({
   setWindowAlwaysOnTop: vi.fn(async () => undefined),
 }));
 
-vi.mock("@tauri-apps/plugin-os", () => ({ platform: () => "windows" }));
 vi.mock("@tauri-apps/api/window", () => ({ currentMonitor: vi.fn(async () => null) }));
 
 function blur() {
