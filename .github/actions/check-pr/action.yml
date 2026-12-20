@@ -1,0 +1,40 @@
+name: Check for duplicate push
+description: Check whether a pull request covers this branch push.
+
+inputs:
+  paths:
+    description: Comma-separated file names that trigger the PR workflow
+    required: false
+    default: ""
+
+outputs:
+  duplicate:
+    description: Whether the PR workflow covers this push
+    value: ${{ steps.pr.outputs.duplicate }}
+
+runs:
+  using: composite
+  steps:
+    - id: pr
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_PATHS: ${{ inputs.paths }}
+      shell: bash
+      run: |
+        fields=isCrossRepository,headRefOid,mergeable
+        if [[ -n "$PR_PATHS" ]]; then
+          fields+=,files
+        fi
+
+        # Conflicting PRs do not trigger pull_request workflows.
+        if ! duplicate=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$GITHUB_REF_NAME" \
+          --state open --json "$fields" | jq -r '
+            (env.PR_PATHS | split(",")) as $paths |
+            any(.[]; .isCrossRepository == false and .headRefOid == env.GITHUB_SHA
+              and .mergeable == "MERGEABLE"
+              and ($paths == [] or any(.files[].path; IN($paths[]))))
+          '); then
+          echo "::warning::Could not check for an open PR. Running push checks."
+          duplicate=false
+        fi
+        echo "duplicate=$duplicate" >> "$GITHUB_OUTPUT"
