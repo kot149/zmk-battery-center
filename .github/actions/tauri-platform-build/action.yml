@@ -40,7 +40,7 @@ runs:
         no-cache: ${{ inputs.cache != 'true' }}
 
     - name: Setup Rust (version pinned by rust-toolchain.toml)
-      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2
+      uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       with:
         target: ${{ inputs.rust-extra-targets }}
         cache: false
