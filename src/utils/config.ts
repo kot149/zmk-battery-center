@@ -5,6 +5,7 @@ import {
   isEnabled as isAutostartEnabled,
   disable as disableAutostart,
 } from "@tauri-apps/plugin-autostart";
+import { platform, version } from "@tauri-apps/plugin-os";
 import { requestNotificationPermission } from "./notification";
 import { logger } from "./log";
 
@@ -53,6 +54,12 @@ export type Config = {
   trayIconComponents: TrayIconComponent[];
 };
 
+export function isWindows11OrLater(osVersion: string): boolean {
+  // Windows 11 still reports version 10.0, starting at build 22000.
+  const [major, , build] = osVersion.split(".").map(Number);
+  return major >= 11 || (major === 10 && build >= 22000);
+}
+
 export const defaultConfig: Config = {
   logLevel: import.meta.env.DEV ? "debug" : "warn",
   theme: "dark" as Theme,
@@ -80,11 +87,14 @@ export const defaultConfig: Config = {
   chartRangeMs: 0, // default: "All"
   chartSmoothingWindowSize: 30 * 60 * 1000, // 30 minutes in ms
   chartCustomRange: null,
-  trayIconComponents: [
-    TrayIconComponent.RoleLabel,
-    TrayIconComponent.BatteryIcon,
-    TrayIconComponent.BatteryPercent,
-  ],
+  trayIconComponents:
+    platform() === "windows" && !isWindows11OrLater(version())
+      ? [TrayIconComponent.AppIcon]
+      : [
+          TrayIconComponent.RoleLabel,
+          TrayIconComponent.BatteryIcon,
+          TrayIconComponent.BatteryPercent,
+        ],
 };
 
 let configStoreInstance: Store | null = null;

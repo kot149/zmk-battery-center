@@ -8,6 +8,7 @@ import {
   MAX_BATTERY_THRESHOLD,
   clampBatteryThreshold,
   defaultConfig,
+  isWindows11OrLater,
 } from "../utils/config";
 import { useTheme, type Theme } from "@/providers/theme-provider";
 import {
@@ -21,7 +22,7 @@ import { Switch } from "@/components/shadcn/switch";
 import { XMarkIcon, MoonIcon, SunIcon } from "@heroicons/react/24/outline";
 import { useConfigContext } from "@/providers/config-provider";
 import TopRightButtons from "./top-right-buttons";
-import { platform } from "@tauri-apps/plugin-os";
+import { platform, version } from "@tauri-apps/plugin-os";
 
 import { cn } from "@/utils/cn";
 import { getLogLevelState, setLogLevel } from "@/utils/diagnostics";
@@ -101,7 +102,11 @@ interface SettingsScreenProps {
   onExit: () => void | Promise<void>;
 }
 
-const Dot = () => <span className="mr-1 font-bold">•</span>;
+const Dot = () => (
+  <span aria-hidden="true" className="mr-1 font-bold">
+    •
+  </span>
+);
 
 interface BatteryThresholdInputProps {
   value: number;
@@ -192,7 +197,9 @@ const trayIconComponentOptions = [
 const Settings: React.FC<SettingsScreenProps> = ({ onExit }) => {
   const { setTheme, theme } = useTheme();
   const { config, setConfig } = useConfigContext();
-  const isMac = platform() === "macos";
+  const os = platform();
+  const isMac = os === "macos";
+  const isWindows11 = os === "windows" && isWindows11OrLater(version());
 
   const handleTrayIconComponentChange = (component: TrayIconComponent, checked: boolean) => {
     setConfig((c) => {
@@ -355,22 +362,24 @@ const Settings: React.FC<SettingsScreenProps> = ({ onExit }) => {
             </div>
           </SettingsGroup>
 
-          {/* Tray icon components (macOS only) */}
-          {isMac && (
+          {/* Tray icon components */}
+          {(isMac || isWindows11) && (
             <SettingsGroup className="flex w-full flex-col gap-2">
-              <div className="flex justify-between">
-                <span>Tray icon components [macOS only]</span>
-              </div>
+              <span>{isWindows11 ? "Taskbar components" : "Tray icon components"}</span>
               <ul className="w-full space-y-0.5 pl-2">
                 {trayIconComponentOptions.map((option) => {
                   const checked = config.trayIconComponents.includes(option.value);
                   const isLastChecked = checked && config.trayIconComponents.length === 1;
                   return (
-                    <li key={option.value} className="flex items-center justify-between gap-3">
-                      <div>
+                    <li
+                      key={option.value}
+                      className="flex min-h-[24px] items-center justify-between gap-3"
+                    >
+                      <label htmlFor={`tray-${option.value}`}>
                         <Dot /> {option.label}
-                      </div>
+                      </label>
                       <Switch
+                        id={`tray-${option.value}`}
                         checked={checked}
                         onCheckedChange={(nextChecked) =>
                           handleTrayIconComponentChange(option.value, nextChecked)
