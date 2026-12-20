@@ -13,7 +13,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  check-pr:
+    if: github.event_name == 'push' && github.ref_type == 'branch'
+    permissions:
+      pull-requests: read
+    runs-on: ubuntu-latest
+    outputs:
+      duplicate: ${{ steps.pr.outputs.duplicate }}
+    steps:
+      - id: pr
+        uses: $/.github/actions/check-pr
+
   frontend:
+    needs: check-pr
+    if: &run-ci ${{ !cancelled() && needs.check-pr.outputs.duplicate != 'true' }}
     name: Frontend / ${{ matrix.check.name }}
     strategy:
       fail-fast: false
@@ -38,6 +51,8 @@ jobs:
         run: ${{ matrix.check.command }}
 
   rust-format:
+    needs: check-pr
+    if: *run-ci
     name: Rust / Formatting
     runs-on: ubuntu-latest
     steps:
@@ -52,6 +67,8 @@ jobs:
         run: cargo fmt --all -- --check
 
   rust:
+    needs: check-pr
+    if: *run-ci
     name: Rust / ${{ matrix.check.name }} (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -89,6 +106,8 @@ jobs:
         run: ${{ matrix.check.command }}
 
   e2e:
+    needs: check-pr
+    if: *run-ci
     name: Frontend / E2E Tests
     runs-on: ubuntu-latest
     steps:
