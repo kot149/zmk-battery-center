@@ -1162,16 +1162,57 @@ pub async fn list_battery_devices() -> Result<Vec<BleDeviceInfo>, String> {
 
 #[tauri::command]
 pub async fn get_battery_info(id: String) -> Result<Vec<BatteryInfo>, String> {
-    let infos = poll_battery_info(id).await?;
+    let infos = poll_battery_info(id)
+        .await?
+        .ok_or("Device not found")?
+        .infos;
     #[cfg(target_os = "linux")]
     let infos = infos.into_iter().filter(BatteryInfo::identified).collect();
     Ok(infos)
 }
 
-pub(crate) async fn poll_battery_info(id: String) -> Result<Vec<BatteryInfo>, String> {
+#[derive(Debug, Default)]
+pub(crate) struct PollReading {
+    pub(crate) infos: Vec<BatteryInfo>,
+    pub(crate) reconnected: bool,
+    #[cfg(target_os = "linux")]
+    pub(crate) link: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+// None distinguishes a lost BlueZ link from a failed read on the same link.
+pub(crate) async fn poll_battery_info(id: String) -> Result<Option<PollReading>, String> {
     let adapter = get_adapter().await?;
+    #[cfg(target_os = "linux")]
+    let Some(target_device) = bluez::connected_device(&adapter, &id).await? else {
+        return Ok(None);
+    };
+    #[cfg(not(target_os = "linux"))]
     let target_device = get_target_device(&adapter, &id).await?;
 
+    #[cfg(target_os = "linux")]
+    let mut link = bluez::track_link(adapter.clone(), target_device.clone()).await;
+    let read = read_connected_battery(adapter, target_device, &id);
+    #[cfg(target_os = "linux")]
+    let infos = tokio::select! {
+        biased;
+        _ = link.closed() => return Ok(None),
+        result = read => result?,
+    };
+    #[cfg(not(target_os = "linux"))]
+    let infos = read.await?;
+    Ok(Some(PollReading {
+        infos,
+        reconnected: false,
+        #[cfg(target_os = "linux")]
+        link: Some(link),
+    }))
+}
+
+async fn read_connected_battery(
+    adapter: Adapter,
+    target_device: Device,
+    id: &str,
+) -> Result<Vec<BatteryInfo>, String> {
     log::debug!("event=connect_request mode=polling device_id={id}");
     ble_call(adapter.connect_device(&target_device)).await?;
     log::debug!("event=connect_ok mode=polling device_id={id}");

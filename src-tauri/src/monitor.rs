@@ -1,4 +1,5 @@
 use crate::{ble, history, storage};
+#[cfg(not(target_os = "linux"))]
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -140,7 +141,7 @@ enum Request {
     },
     PollBatchResult {
         token: u64,
-        results: Vec<(String, Result<Vec<ble::BatteryInfo>, String>)>,
+        results: Vec<(String, Result<ble::PollReading, String>)>,
     },
     MonitorStarted {
         token: u64,
@@ -164,6 +165,8 @@ enum Request {
         id: String,
         attempt: usize,
     },
+    #[cfg(target_os = "linux")]
+    FlushDevices(oneshot::Sender<Result<(), String>>),
     RetryDevicePersistence {
         generation: u64,
     },
@@ -1203,6 +1206,18 @@ pub(crate) async fn on_battery_monitor_unsupported(id: String, session_id: u64) 
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) async fn flush_devices() {
+    let (reply, receiver) = oneshot::channel();
+    let flush = send_request(Request::FlushDevices(reply), receiver);
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(2), flush).await,
+        Ok(Ok(()))
+    ) {
+        log::warn!("event=device_flush_failed");
+    }
+}
+
 fn enqueue_observation(service: &MonitorService, request: Request) {
     use std::sync::atomic::{AtomicU64, Ordering};
     static DROPPED: AtomicU64 = AtomicU64::new(0);
@@ -1352,7 +1367,12 @@ async fn actor_loop(
         device_retry_generation: 0,
         monitor_token: 0,
         poll_token: 0,
+        #[cfg(not(target_os = "linux"))]
         poll_in_flight: false,
+        #[cfg(target_os = "linux")]
+        pending_polls: HashMap::new(),
+        #[cfg(target_os = "linux")]
+        poll_links: HashMap::new(),
         wake,
     };
     core.schedule_reconfigure();
@@ -1436,7 +1456,13 @@ async fn actor_loop(
             Request::MonitorReadings(id, session_id, infos) => {
                 if config_fetch_interval(&core.snapshot.config).is_none()
                     && is_current_monitor_session(&core.active_monitor_sessions, &id, session_id)
-                    && core.apply_poll_result(&id, Ok(infos))
+                    && core.apply_poll_result(
+                        &id,
+                        Ok(ble::PollReading {
+                            infos,
+                            ..Default::default()
+                        }),
+                    )
                 {
                     core.publish_observation();
                 }
@@ -1462,6 +1488,16 @@ async fn actor_loop(
             Request::RetryMonitor { token, id, attempt } => {
                 core.handle_monitor_retry(token, &id, attempt);
             }
+            #[cfg(target_os = "linux")]
+            Request::FlushDevices(reply) => {
+                let result = if core.device_retry_pending {
+                    core.persist(&core.snapshot.clone(), false, true)
+                } else {
+                    Ok(())
+                };
+                let _ = reply.send(result);
+                break;
+            }
             Request::RetryDevicePersistence { generation } => {
                 core.retry_device_persistence(generation);
             }
@@ -1469,6 +1505,19 @@ async fn actor_loop(
     }
 
     let _ = core.stop_all_monitors().await;
+}
+
+#[cfg(target_os = "linux")]
+type PendingPolls = HashMap<String, (u64, tauri::async_runtime::JoinHandle<()>)>;
+
+#[cfg(target_os = "linux")]
+fn finish_pending_poll(polls: &mut PendingPolls, id: &str, token: u64) -> bool {
+    // A cancelled task may already have queued its result.
+    if polls.get(id).is_none_or(|(current, _)| *current != token) {
+        return false;
+    }
+    polls.remove(id);
+    true
 }
 
 struct MonitorCore {
@@ -1487,7 +1536,12 @@ struct MonitorCore {
     device_retry_generation: u64,
     monitor_token: u64,
     poll_token: u64,
+    #[cfg(not(target_os = "linux"))]
     poll_in_flight: bool,
+    #[cfg(target_os = "linux")]
+    pending_polls: PendingPolls,
+    #[cfg(target_os = "linux")]
+    poll_links: HashMap<String, oneshot::Sender<()>>,
     wake: Arc<Notify>,
 }
 
@@ -1559,6 +1613,17 @@ impl MonitorCore {
     }
 
     fn publish_observation(&mut self) {
+        #[cfg(not(target_os = "linux"))]
+        self.persist_observation();
+        self.broadcast();
+        // Per-device observations within one second share the existing save timer.
+        #[cfg(target_os = "linux")]
+        if !self.device_retry_pending {
+            self.schedule_device_save(1);
+        }
+    }
+
+    fn persist_observation(&mut self) {
         let candidate = self.snapshot.clone();
         match self.persist(&candidate, false, true) {
             Ok(()) => self.clear_device_persistence_retry(),
@@ -1573,7 +1638,6 @@ impl MonitorCore {
                 self.schedule_device_persistence_retry();
             }
         }
-        self.broadcast();
     }
 
     fn clear_device_persistence_retry(&mut self) {
@@ -1597,6 +1661,10 @@ impl MonitorCore {
             .device_retry_attempt
             .min(MONITOR_RETRY_DELAYS.len() - 1)];
         self.device_retry_attempt = self.device_retry_attempt.saturating_add(1);
+        self.schedule_device_save(delay);
+    }
+
+    fn schedule_device_save(&mut self, delay: u64) {
         self.device_retry_pending = true;
         self.device_retry_generation = self.device_retry_generation.saturating_add(1);
         let generation = self.device_retry_generation;
@@ -1618,6 +1686,11 @@ impl MonitorCore {
             return;
         }
         self.device_retry_pending = false;
+        #[cfg(target_os = "linux")]
+        if !self.device_persistence_dirty {
+            // This timer also handles the first grouped save.
+            return self.persist_observation();
+        }
         let candidate = self.snapshot.clone();
         match self.persist(&candidate, false, true) {
             Ok(()) => self.clear_device_persistence_retry(),
@@ -1752,6 +1825,12 @@ impl MonitorCore {
         let mut candidate = self.snapshot.clone();
         candidate.devices.remove(index);
         self.commit_requested(candidate, false, true)?;
+        #[cfg(target_os = "linux")]
+        self.poll_links.remove(id);
+        #[cfg(target_os = "linux")]
+        if let Some((_, task)) = self.pending_polls.remove(id) {
+            task.abort();
+        }
         let was_active = self.active_monitors.remove(id);
         let session_id = self.active_monitor_sessions.remove(id);
         if was_active || session_id.is_some() {
@@ -1859,6 +1938,12 @@ impl MonitorCore {
         self.starting_monitors.clear();
         self.monitor_retries.clear();
         let desired: Vec<String> = if config_fetch_interval(&self.snapshot.config).is_none() {
+            #[cfg(target_os = "linux")]
+            self.poll_links.clear();
+            #[cfg(target_os = "linux")]
+            for (_, (_, task)) in self.pending_polls.drain() {
+                task.abort();
+            }
             self.snapshot
                 .devices
                 .iter()
@@ -1949,6 +2034,30 @@ impl MonitorCore {
         self.start_monitor(id);
     }
 
+    #[cfg(target_os = "linux")]
+    fn schedule_poll(&mut self) {
+        if config_fetch_interval(&self.snapshot.config).is_none() {
+            return;
+        }
+        self.poll_token = self.poll_token.saturating_add(1);
+        let token = self.poll_token;
+        for device in &self.snapshot.devices {
+            if self.pending_polls.contains_key(&device.id) {
+                continue;
+            }
+            let id = device.id.clone();
+            let disconnected = device.is_disconnected;
+            let tx = self.tx.clone();
+            let task = tauri::async_runtime::spawn(async move {
+                let result = read_poll_with_retries(&id, disconnected).await;
+                let results = vec![(id, result)];
+                let _ = tx.send(Request::PollBatchResult { token, results }).await;
+            });
+            self.pending_polls.insert(device.id.clone(), (token, task));
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
     fn schedule_poll(&mut self) {
         if config_fetch_interval(&self.snapshot.config).is_none() || self.poll_in_flight {
             return;
@@ -1972,17 +2081,24 @@ impl MonitorCore {
     fn handle_poll_batch_result(
         &mut self,
         token: u64,
-        results: Vec<(String, Result<Vec<ble::BatteryInfo>, String>)>,
+        results: Vec<(String, Result<ble::PollReading, String>)>,
     ) {
-        if token != self.poll_token {
-            return;
+        #[cfg(not(target_os = "linux"))]
+        {
+            if token != self.poll_token {
+                return;
+            }
+            self.poll_in_flight = false;
         }
-        self.poll_in_flight = false;
         if config_fetch_interval(&self.snapshot.config).is_none() {
             return;
         }
         let mut changed = false;
         for (id, result) in results {
+            #[cfg(target_os = "linux")]
+            if !finish_pending_poll(&mut self.pending_polls, &id, token) {
+                continue;
+            }
             changed |= self.apply_poll_result(&id, result);
         }
         if changed {
@@ -2127,19 +2243,26 @@ impl MonitorCore {
         true
     }
 
-    fn apply_poll_result(
-        &mut self,
-        id: &str,
-        result: Result<Vec<ble::BatteryInfo>, String>,
-    ) -> bool {
+    fn apply_poll_result(&mut self, id: &str, result: Result<ble::PollReading, String>) -> bool {
         let Some(index) = self.device_index(id) else {
             return false;
         };
-        let previous = self.snapshot.devices[index].clone();
+        let mut previous = self.snapshot.devices[index].clone();
         let now = unix_now_ms();
+        #[cfg(target_os = "linux")]
+        let link_lost = self
+            .poll_links
+            .remove(id)
+            .is_some_and(|link| link.is_closed());
+        #[cfg(not(target_os = "linux"))]
+        let link_lost = false;
         match result {
-            Ok(infos) => {
-                let annotated = annotate_infos(&infos, now);
+            Ok(reading) => {
+                if reading.reconnected || link_lost {
+                    // Forget ambiguous handles even if a retry succeeded within this poll.
+                    mark_infos_failed(&mut previous);
+                }
+                let annotated = annotate_infos(&reading.infos, now);
                 #[cfg(target_os = "linux")]
                 let previous = previous.with_missing_parts();
                 record_history(&self.app, &previous, &annotated);
@@ -2152,6 +2275,13 @@ impl MonitorCore {
                 );
                 let mut next = previous.clone();
                 next.set_battery_infos(merge_infos(&previous.battery_infos, &annotated));
+                // Only ambiguous parts need a live handle between polling intervals.
+                #[cfg(target_os = "linux")]
+                if let Some(link) = reading.link
+                    && next.battery_infos.iter().any(|part| !part.name_is_unique)
+                {
+                    self.poll_links.insert(id.to_owned(), link);
+                }
                 next.is_disconnected = false;
                 next.connection_status_known = Some(true);
                 next.connection_observed_at_unix_ms = Some(now);
@@ -2288,29 +2418,32 @@ impl MonitorCore {
 async fn read_poll_with_retries(
     id: &str,
     was_disconnected: bool,
-) -> Result<Vec<ble::BatteryInfo>, String> {
+) -> Result<ble::PollReading, String> {
     let max_attempts = if was_disconnected { 1 } else { 3 };
     let mut last_error = None;
+    let mut reconnected = false;
     for attempt in 0..max_attempts {
         let read = tokio::time::timeout(
             Duration::from_secs(20),
             ble::poll_battery_info(id.to_string()),
         )
         .await;
-        match read {
-            Ok(Ok(infos)) => return Ok(infos),
-            Ok(Err(error)) => {
-                last_error = Some(error);
-                if attempt + 1 < max_attempts {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                }
+        last_error = Some(match read {
+            Ok(Ok(Some(reading))) => {
+                return Ok(ble::PollReading {
+                    reconnected,
+                    ..reading
+                });
             }
-            Err(_) => {
-                last_error = Some("Battery read timed out".to_string());
-                if attempt + 1 < max_attempts {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                }
+            Ok(Ok(None)) => {
+                reconnected = true;
+                "Device not found".to_string()
             }
+            Ok(Err(error)) => error,
+            Err(_) => "Battery read timed out".to_string(),
+        });
+        if attempt + 1 < max_attempts {
+            tokio::time::sleep(Duration::from_millis(500)).await;
         }
     }
     Err(last_error.unwrap_or_else(|| "Battery read failed".to_string()))
@@ -2961,6 +3094,19 @@ mod tests {
         assert!(is_current_monitor_session(&active, "device-1", 9));
         assert!(!is_current_monitor_session(&active, "device-1", 8));
         assert!(!is_current_monitor_session(&active, "device-2", 9));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn late_poll_results_are_ignored_after_cancellation() {
+        let mut polls = PendingPolls::new();
+        let start = || tauri::async_runtime::spawn(async {});
+        polls.insert("keyboard".into(), (1, start()));
+        polls.remove("keyboard").unwrap().1.abort();
+        assert!(!finish_pending_poll(&mut polls, "keyboard", 1));
+        polls.insert("keyboard".into(), (2, start()));
+        assert!(!finish_pending_poll(&mut polls, "keyboard", 1));
+        assert!(finish_pending_poll(&mut polls, "keyboard", 2));
     }
 
     #[test]
