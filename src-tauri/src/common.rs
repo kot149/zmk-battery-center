@@ -26,6 +26,8 @@ pub async fn exit_app(app: AppHandle) {
     log::debug!("event=exit_request step=stop_ble_monitors");
     ble::stop_all_battery_monitors().await;
     log::debug!("event=ble_monitors_stopped");
+    #[cfg(target_os = "linux")]
+    crate::monitor::flush_devices().await;
     log::debug!("event=exit");
     app.exit(0);
 }

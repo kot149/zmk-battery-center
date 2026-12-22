@@ -13,13 +13,44 @@ use tokio::task::JoinHandle;
 use tokio::time::{Duration, sleep};
 use uuid::Uuid;
 
+#[cfg(target_os = "linux")]
+pub(crate) mod bluez;
+#[cfg(target_os = "linux")]
+use bluez::{get_battery_characteristic_contexts, get_target_device, read_battery_infos_strict};
+#[cfg(all(test, target_os = "linux"))]
+mod bluez_test;
+
 const BATTERY_SERVICE_UUID: Uuid = Uuid::from_u128(0x0000180F_0000_1000_8000_00805F9B34FB);
 const BATTERY_LEVEL_UUID: Uuid = Uuid::from_u128(0x00002A19_0000_1000_8000_00805F9B34FB);
 const BATTERY_INFO_NOTIFICATION_EVENT: &str = "battery-info-notification";
 const BATTERY_MONITOR_STATUS_EVENT: &str = "battery-monitor-status";
 
+async fn ble_call<T>(call: impl Future<Output = bluest::Result<T>>) -> Result<T, String> {
+    #[cfg(target_os = "linux")]
+    let result = tokio::time::timeout(bluez::DISCOVERY_TIMEOUT, call)
+        .await
+        .map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "linux"))]
+    let result = call.await;
+    result.map_err(|e| e.to_string())
+}
+
+// BlueZ can stall on one part. Other backends keep their sequential GATT reads.
+async fn collect_part_reads<F: Future>(reads: impl Iterator<Item = F>) -> Vec<F::Output> {
+    if cfg!(target_os = "linux") {
+        return futures_util::future::join_all(reads).await;
+    }
+    let mut results = Vec::new();
+    for read in reads {
+        results.push(read.await);
+    }
+    results
+}
+
 fn emit_battery_info_notification(app: &AppHandle, payload: BatteryInfoNotificationEvent) {
-    crate::monitor::on_battery_info_notification(payload.clone());
+    if !payload.battery_info.identified() {
+        return;
+    }
     let _ = app.emit(BATTERY_INFO_NOTIFICATION_EVENT, payload);
 }
 
@@ -36,8 +67,21 @@ pub struct BleDeviceInfo {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct BatteryInfo {
+    #[cfg(target_os = "linux")]
+    #[serde(skip)]
+    pub(crate) source: Option<bluez::Source>,
     pub battery_level: Option<u8>,
     pub user_description: Option<String>,
+}
+
+impl BatteryInfo {
+    pub(crate) fn identified(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.source.is_some_and(bluez::Source::unresolved) {
+            return false;
+        }
+        true
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -58,6 +102,10 @@ pub struct BatteryMonitorStatusEvent {
 
 #[derive(Clone)]
 struct BatteryCharacteristicContext {
+    #[cfg(target_os = "linux")]
+    source: bluez::Source,
+    #[cfg(target_os = "linux")]
+    retry_level: bool,
     characteristic: Characteristic,
     user_description: Option<String>,
 }
@@ -105,9 +153,13 @@ struct MonitorTask {
     join_handles: Vec<JoinHandle<()>>,
 }
 
+#[derive(Debug)]
 pub(crate) struct BatteryMonitorStartResult {
     pub(crate) session_id: u64,
     pub(crate) battery_infos: Vec<BatteryInfo>,
+    pub(crate) connected: bool,
+    #[cfg(target_os = "linux")]
+    pub(crate) registered: tokio::sync::oneshot::Sender<()>,
 }
 
 #[derive(Debug)]
@@ -190,6 +242,7 @@ fn format_device_id_for_store(device: &Device) -> String {
     device.id().to_string()
 }
 
+#[cfg(not(target_os = "linux"))]
 fn is_target_device(device: &Device, id: &str) -> bool {
     device.id().to_string() == id
 }
@@ -212,6 +265,7 @@ async fn disconnect_device(adapter: &Adapter, device: &Device) {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 async fn get_target_device(adapter: &Adapter, id: &str) -> Result<Device, String> {
     log::debug!("event=device_search device_id={id}");
     let devices = connected_devices_for_lookup(adapter).await?;
@@ -232,6 +286,7 @@ async fn get_target_device(adapter: &Adapter, id: &str) -> Result<Device, String
     Ok(target)
 }
 
+#[cfg(not(target_os = "linux"))]
 async fn connected_devices_for_lookup(adapter: &Adapter) -> Result<Vec<Device>, String> {
     // Windows service-filtered enumeration waits for wireless discovery to finish.
     #[cfg(target_os = "windows")]
@@ -275,6 +330,37 @@ async fn filter_battery_devices(devices: Vec<Device>) -> Vec<Device> {
         .collect()
 }
 
+// No description denotes Central. A failed read does not identify a part.
+async fn read_user_description(
+    device: &Device,
+    characteristic: &Characteristic,
+) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
+    for descriptor in characteristic.descriptors().await? {
+        #[cfg(target_os = "linux")]
+        let uuid = descriptor.uuid_async().await?;
+        #[cfg(not(target_os = "linux"))]
+        let uuid = descriptor.uuid();
+        if uuid == CHARACTERISTIC_USER_DESCRIPTION {
+            let bytes = descriptor.read().await?;
+            log::trace!(
+                "event=user_description_read bytes={} device_id={}",
+                bytes_to_hex(&bytes),
+                format_device_id_for_store(device)
+            );
+            let name = std::str::from_utf8(&bytes)
+                .ok()
+                .map(sanitize_device_text)
+                .filter(|s| !s.is_empty());
+            if cfg!(target_os = "linux") && name.is_none() {
+                return Err("Invalid User Description".into());
+            }
+            return Ok(name);
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(not(target_os = "linux"))]
 async fn get_battery_characteristic_contexts(
     target_device: &Device,
 ) -> Result<Vec<BatteryCharacteristicContext>, String> {
@@ -298,32 +384,10 @@ async fn get_battery_characteristic_contexts(
             .iter()
             .filter(|c| c.uuid() == BATTERY_LEVEL_UUID)
         {
-            let mut user_description = None;
-            let descriptors = battery_level_characteristic
-                .descriptors()
-                .await
-                .map_err(|e| e.to_string())?;
-
-            if let Some(user_description_descriptor) = descriptors
-                .iter()
-                .find(|d| d.uuid() == CHARACTERISTIC_USER_DESCRIPTION)
-            {
-                let desc_value = user_description_descriptor
-                    .read()
+            let user_description =
+                read_user_description(target_device, battery_level_characteristic)
                     .await
                     .map_err(|e| e.to_string())?;
-                log::trace!(
-                    "event=user_description_read bytes={} device_id={}",
-                    bytes_to_hex(&desc_value),
-                    format_device_id_for_store(target_device)
-                );
-                if let Ok(desc_str) = String::from_utf8(desc_value.clone()) {
-                    let sanitized = sanitize_device_text(&desc_str);
-                    if !sanitized.is_empty() {
-                        user_description = Some(sanitized);
-                    }
-                }
-            }
 
             log::debug!(
                 "event=battery_characteristic_found device_id={} description={}",
@@ -340,6 +404,18 @@ async fn get_battery_characteristic_contexts(
     Ok(contexts)
 }
 
+impl BatteryCharacteristicContext {
+    fn info(&self, battery_level: Option<u8>) -> BatteryInfo {
+        BatteryInfo {
+            battery_level,
+            user_description: self.user_description.clone(),
+            #[cfg(target_os = "linux")]
+            source: Some(self.source),
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 async fn read_battery_infos_strict(
     contexts: &[BatteryCharacteristicContext],
 ) -> Result<Vec<BatteryInfo>, String> {
@@ -371,12 +447,10 @@ async fn read_battery_infos_strict(
 async fn read_battery_infos_best_effort(
     contexts: &[BatteryCharacteristicContext],
 ) -> Vec<BatteryInfo> {
-    let mut battery_infos = Vec::new();
-
-    for context in contexts {
+    let reads = contexts.iter().map(|context| async {
         let label = context.user_description.as_deref().unwrap_or("Central");
         log::debug!("event=battery_level_read_request mode=best_effort descriptor={label}");
-        let read_result = context.characteristic.read().await;
+        let read_result = ble_call(context.characteristic.read()).await;
         let battery_level = read_result
             .as_ref()
             .ok()
@@ -399,13 +473,70 @@ async fn read_battery_infos_best_effort(
             }
         }
 
-        battery_infos.push(BatteryInfo {
-            battery_level,
-            user_description: context.user_description.clone(),
-        });
-    }
+        context.info(battery_level)
+    });
+    collect_part_reads(reads).await
+}
 
-    battery_infos
+async fn notification_candidates(
+    contexts: &[BatteryCharacteristicContext],
+) -> Result<Vec<usize>, MonitorStartError> {
+    if contexts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let properties = collect_part_reads(contexts.iter().map(|context| async {
+        ble_call(context.characteristic.properties())
+            .await
+            .map(|p| (p.notify, p.indicate))
+    }))
+    .await;
+    notification_capability(properties.iter().cloned())?;
+    Ok(properties
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, props)| match props {
+            #[cfg(target_os = "linux")]
+            _ if contexts[index].source.pending => Some(index),
+            Ok((false, false)) => None,
+            Err(_) if !cfg!(target_os = "linux") => None,
+            _ => Some(index),
+        })
+        .collect())
+}
+
+async fn publish_initial_readings(
+    app: &AppHandle,
+    id: &str,
+    session_id: u64,
+    contexts: &mut [BatteryCharacteristicContext],
+) {
+    let infos = read_battery_infos_best_effort(contexts).await;
+    #[cfg(target_os = "linux")]
+    for (part, info) in contexts.iter_mut().zip(&infos) {
+        part.retry_level = !matches!(info.battery_level, Some(0..=100));
+    }
+    // Replace the whole visible set on discovery. A retry for one side is incremental.
+    #[cfg(target_os = "linux")]
+    let batch = contexts
+        .first()
+        .is_some_and(|part| part.source.part_count == contexts.len());
+    #[cfg(not(target_os = "linux"))]
+    let batch = false;
+    #[cfg(target_os = "linux")]
+    if batch {
+        crate::monitor::on_battery_monitor_readings(id, session_id, infos.clone()).await;
+    }
+    for battery_info in infos {
+        let payload = BatteryInfoNotificationEvent {
+            id: id.to_owned(),
+            battery_info,
+            session_id,
+        };
+        if !batch {
+            crate::monitor::on_battery_info_notification(payload.clone());
+        }
+        emit_battery_info_notification(app, payload);
+    }
 }
 
 async fn wait_for_retry_or_stop(stop_rx: &mut watch::Receiver<bool>, duration: Duration) -> bool {
@@ -451,6 +582,8 @@ fn classify_notification_item(
 ) -> NotificationOutcome {
     match item {
         Some(Ok(data)) => NotificationOutcome::Emit(BatteryInfo {
+            #[cfg(target_os = "linux")]
+            source: None,
             battery_level: data.first().copied(),
             user_description: user_description.clone(),
         }),
@@ -458,12 +591,14 @@ fn classify_notification_item(
     }
 }
 
+#[cfg(any(test, not(target_os = "linux")))]
 #[derive(Debug, PartialEq, Eq)]
 enum ConnectionWaitOutcome {
     Proceed,
     RetryOuter,
 }
 
+#[cfg(any(test, not(target_os = "linux")))]
 fn classify_connection_wait_event(event: Option<bluest::ConnectionEvent>) -> ConnectionWaitOutcome {
     match event {
         Some(bluest::ConnectionEvent::Connected) => ConnectionWaitOutcome::Proceed,
@@ -503,15 +638,18 @@ async fn battery_notification_worker(args: BatteryNotificationWorkerArgs) {
     log::debug!(
         "event=worker_started device_ref={device_ref} session_id={session_id} worker_id={worker_id}"
     );
-    // Subscribe to connection events
-    let conn_events_result = adapter.device_connection_events(&target_device).await;
-    let mut conn_events = match conn_events_result {
-        Ok(s) => Some(s),
-        Err(e) => {
-            log::warn!(
-                "event=connection_subscription_failed device_ref={device_ref} session_id={session_id} worker_id={worker_id} error={e}"
-            );
-            None
+    // On Linux the watcher owns the connection stream for the entire set of parts.
+    let mut conn_events = if cfg!(target_os = "linux") {
+        None
+    } else {
+        match adapter.device_connection_events(&target_device).await {
+            Ok(s) => Some(s),
+            Err(e) => {
+                log::warn!(
+                    "event=connection_subscription_failed device_ref={device_ref} session_id={session_id} worker_id={worker_id} error={e}"
+                );
+                None
+            }
         }
     };
 
@@ -520,6 +658,24 @@ async fn battery_notification_worker(args: BatteryNotificationWorkerArgs) {
         device_id,
         context.user_description.as_deref().unwrap_or("Central")
     );
+    // Retry a failed subscription without interrupting a live sibling.
+    #[cfg(target_os = "linux")]
+    let mut context = context;
+    #[cfg(target_os = "linux")]
+    let mut stream = loop {
+        if let Ok(stream) = ble_call(context.characteristic.notify()).await {
+            break stream;
+        }
+        sleep(Duration::from_secs(2)).await;
+        publish_initial_readings(
+            &app,
+            &device_id,
+            session_id,
+            std::slice::from_mut(&mut context),
+        )
+        .await;
+    };
+    #[cfg(not(target_os = "linux"))]
     let mut stream = match context.characteristic.notify().await {
         Ok(stream) => stream,
         Err(e) => {
@@ -547,7 +703,24 @@ async fn battery_notification_worker(args: BatteryNotificationWorkerArgs) {
     )
     .await;
 
+    #[cfg(target_os = "linux")]
+    let mut recovery = context
+        .retry_level
+        .then(|| Box::pin(bluez::recover_level(&context)));
     loop {
+        let notification = stream.next();
+        #[cfg(target_os = "linux")]
+        let notification = async {
+            let Some(read) = &mut recovery else {
+                return notification.await;
+            };
+            // A fresh notification supersedes even an in-flight read.
+            tokio::select! {
+                biased;
+                packet = notification => packet,
+                bytes = read => Some(Ok(bytes)),
+            }
+        };
         tokio::select! {
             changed = stop_rx.changed() => {
                 if changed.is_err() || *stop_rx.borrow() {
@@ -556,7 +729,7 @@ async fn battery_notification_worker(args: BatteryNotificationWorkerArgs) {
                     return;
                 }
             }
-            value = stream.next() => {
+            value = notification => {
                 match &value {
                     Some(Ok(data)) => {
                         log::trace!(
@@ -586,11 +759,21 @@ async fn battery_notification_worker(args: BatteryNotificationWorkerArgs) {
 
                 match classify_notification_item(value, &context.user_description) {
                     NotificationOutcome::Emit(battery_info) => {
+                        #[cfg(target_os = "linux")]
+                        let battery_info = {
+                            if matches!(battery_info.battery_level, Some(0..=100)) {
+                                recovery = None;
+                            } else {
+                                recovery.get_or_insert_with(|| Box::pin(bluez::recover_level(&context)));
+                            }
+                            BatteryInfo { source: Some(context.source), ..battery_info }
+                        };
                         let payload = BatteryInfoNotificationEvent {
                             id: device_id.clone(),
                             battery_info,
                             session_id,
                         };
+                        crate::monitor::on_battery_info_notification(payload.clone());
                         emit_battery_info_notification(&app, payload);
                     }
                     NotificationOutcome::Stop => break,
@@ -614,6 +797,8 @@ async fn battery_notification_worker(args: BatteryNotificationWorkerArgs) {
         }
     }
 
+    // An individual BlueZ stream can end while the device is still connected.
+    #[cfg(not(target_os = "linux"))]
     update_monitor_connection_state(
         &app,
         &device_id,
@@ -635,8 +820,19 @@ async fn battery_connection_watcher(
     device_id: String,
     session_id: u64,
     mut stop_rx: watch::Receiver<bool>,
+    #[cfg(target_os = "linux")] mut link: Option<tokio::sync::oneshot::Sender<()>>,
 ) {
     log::debug!("event=connection_watcher_started device_id={device_id}");
+    let publish_status = |connected| {
+        emit_battery_monitor_status(
+            &app,
+            BatteryMonitorStatusEvent {
+                id: device_id.clone(),
+                connected,
+                session_id,
+            },
+        );
+    };
 
     'outer: loop {
         if *stop_rx.borrow() {
@@ -654,16 +850,27 @@ async fn battery_connection_watcher(
         // to check whether the device has appeared in the connected list.
         log::debug!("event=connection_poll device_id={device_id}");
         let target_device = loop {
-            match connected_devices_for_lookup(&adapter).await {
-                Ok(devices) => {
-                    if let Some(device) = devices
-                        .into_iter()
-                        .find(|d| is_target_device(d, &device_id))
-                    {
-                        log::debug!("event=connection_target_found device_id={device_id}");
-                        break device;
-                    }
+            #[cfg(target_os = "linux")]
+            let target = tokio::select! {
+                _ = stop_rx.wait_for(|stop| *stop) => return,
+                result = bluez::connected_device(&adapter, &device_id) => result,
+            };
+            #[cfg(not(target_os = "linux"))]
+            let target = connected_devices_for_lookup(&adapter).await.map(|devices| {
+                devices
+                    .into_iter()
+                    .find(|d| is_target_device(d, &device_id))
+            });
+            match target {
+                Ok(Some(device)) => {
+                    log::debug!("event=connection_target_found device_id={device_id}");
+                    break device;
                 }
+                #[cfg(target_os = "linux")]
+                Ok(None) if link.take().is_some() => {
+                    publish_status(false);
+                }
+                Ok(None) => {}
                 Err(e) => {
                     log::warn!("event=connection_poll_failed device_id={device_id} error={e}");
                 }
@@ -676,7 +883,14 @@ async fn battery_connection_watcher(
         log::debug!("event=connect_request mode=watcher device_id={device_id}");
         // On macOS, bluest connection should be Established before subscribing to device_connection_events().
         // See https://docs.rs/bluest/latest/bluest/struct.Adapter.html#method.device_connection_events
-        if let Err(e) = adapter.connect_device(&target_device).await {
+        #[cfg(target_os = "linux")]
+        let connection = tokio::select! {
+            _ = stop_rx.wait_for(|stop| *stop) => return,
+            result = ble_call(adapter.connect_device(&target_device)) => result,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let connection = adapter.connect_device(&target_device).await;
+        if let Err(e) = connection {
             log::warn!("event=connect_failed mode=watcher device_id={device_id} error={e}");
             if wait_for_retry_or_stop(&mut stop_rx, Duration::from_secs(2)).await {
                 return;
@@ -684,6 +898,18 @@ async fn battery_connection_watcher(
             continue 'outer;
         }
 
+        // Keep watching the same link across initial reads, retries and rediscovery.
+        #[cfg(target_os = "linux")]
+        let mut current_link = match link.take() {
+            Some(active) if !active.is_closed() => active,
+            previous => {
+                if previous.is_some() {
+                    publish_status(false);
+                }
+                bluez::track_link(adapter.clone(), target_device.clone()).await
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
         let mut conn_events = match adapter.device_connection_events(&target_device).await {
             Ok(s) => s,
             Err(e) => {
@@ -699,11 +925,13 @@ async fn battery_connection_watcher(
         };
 
         // Check whether the device is already connected (returned in the connected-first batch).
+        #[cfg(not(target_os = "linux"))]
         let already_connected = connected_devices_for_lookup(&adapter)
             .await
             .map(|devs| devs.iter().any(|d| is_target_device(d, &device_id)))
             .unwrap_or(false);
 
+        #[cfg(not(target_os = "linux"))]
         if !already_connected {
             // Wait for ConnectionEvent::Connected.
             log::debug!("event=connection_wait device_id={device_id}");
@@ -745,117 +973,101 @@ async fn battery_connection_watcher(
             log::debug!("event=device_already_connected device_id={device_id}");
         }
 
-        let contexts = match get_battery_characteristic_contexts(&target_device).await {
-            Ok(c) => c,
-            Err(e) => {
-                log::warn!("event=characteristic_lookup_failed device_id={device_id} error={e}");
-                if wait_for_retry_or_stop(&mut stop_rx, Duration::from_secs(2)).await {
-                    disconnect_device(&adapter, &target_device).await;
-                    return;
+        #[cfg(target_os = "linux")]
+        let mut stop = stop_rx.clone();
+        // Return the retry delay, or stop when the device cannot notify.
+        let monitor = async {
+            let mut contexts = match get_battery_characteristic_contexts(&target_device).await {
+                Ok(c) => c,
+                Err(e) => {
+                    log::warn!(
+                        "event=characteristic_lookup_failed device_id={device_id} error={e}"
+                    );
+                    return Some(2);
                 }
-                continue 'outer;
+            };
+
+            let candidates = notification_candidates(&contexts).await;
+            #[cfg(target_os = "linux")]
+            if matches!(candidates, Err(MonitorStartError::UnsupportedNotifications)) {
+                log::warn!("event=notifications_unsupported mode=watcher device_id={device_id}");
+                crate::monitor::on_battery_monitor_unsupported(device_id.clone(), session_id).await;
+                return None;
             }
-        };
-
-        let mut notify_contexts = Vec::new();
-        for context in contexts.iter().cloned() {
-            match context.characteristic.properties().await {
-                Ok(props) if props.notify || props.indicate => notify_contexts.push(context),
-                _ => {}
+            let notify_indices = candidates.unwrap_or_default();
+            if notify_indices.is_empty() {
+                log::warn!("event=notify_characteristic_missing device_id={device_id}");
+                return Some(5);
             }
-        }
 
-        if notify_contexts.is_empty() {
-            log::warn!("event=notify_characteristic_missing device_id={device_id}");
-            if wait_for_retry_or_stop(&mut stop_rx, Duration::from_secs(5)).await {
-                disconnect_device(&adapter, &target_device).await;
-                return;
-            }
-            continue 'outer;
-        }
+            publish_status(true);
 
-        emit_battery_monitor_status(
-            &app,
-            BatteryMonitorStatusEvent {
-                id: device_id.clone(),
-                connected: true,
-                session_id,
-            },
-        );
+            publish_initial_readings(&app, &device_id, session_id, &mut contexts).await;
 
-        // Send initial battery readings to the frontend.
-        let initial_infos = read_battery_infos_best_effort(&contexts).await;
-        for info in &initial_infos {
-            emit_battery_info_notification(
-                &app,
-                BatteryInfoNotificationEvent {
-                    id: device_id.clone(),
-                    battery_info: info.clone(),
-                    session_id,
-                },
+            log::debug!(
+                "event=notification_workers_started workers={} device_id={device_id}",
+                notify_indices.len()
             );
-        }
 
-        log::debug!(
-            "event=notification_workers_started workers={} device_id={device_id}",
-            notify_contexts.len()
-        );
-
-        let monitor_connection_state = Arc::new(Mutex::new(MonitorConnectionState::default()));
-        let mut sub_handles = Vec::new();
-
-        for (worker_id, context) in notify_contexts.into_iter().enumerate() {
-            let app_c = app.clone();
-            let adapter_c = adapter.clone();
-            let device_c = target_device.clone();
-            let id_c = device_id.clone();
-            let stop_rx_c = stop_rx.clone();
-            let state_c = monitor_connection_state.clone();
-
-            sub_handles.push(tokio::spawn(async move {
-                battery_notification_worker(BatteryNotificationWorkerArgs {
-                    app: app_c,
-                    adapter: adapter_c,
-                    target_device: device_c,
-                    device_id: id_c,
+            let monitor_connection_state = Arc::new(Mutex::new(MonitorConnectionState::default()));
+            let mut workers = Vec::new();
+            for (worker_id, index) in notify_indices.into_iter().enumerate() {
+                let args = BatteryNotificationWorkerArgs {
+                    app: app.clone(),
+                    adapter: adapter.clone(),
+                    target_device: target_device.clone(),
+                    device_id: device_id.clone(),
                     session_id,
                     worker_id,
-                    monitor_connection_state: state_c,
-                    context,
-                    stop_rx: stop_rx_c,
-                })
-                .await;
-            }));
-        }
+                    monitor_connection_state: monitor_connection_state.clone(),
+                    context: contexts[index].clone(),
+                    stop_rx: stop_rx.clone(),
+                };
+                #[cfg(target_os = "linux")]
+                workers.push(bluez::watch_part(args, &contexts));
+                #[cfg(not(target_os = "linux"))]
+                workers.push(tokio::spawn(battery_notification_worker(args)));
+            }
 
-        // Wait for all sub-workers to finish (disconnection or stop signal).
-        for h in sub_handles {
-            let _ = h.await;
-        }
+            // Dropping this future on a BlueZ disconnect cancels even a pending descriptor read.
+            #[cfg(target_os = "linux")]
+            if futures_util::future::try_join_all(workers).await.is_err() {
+                // The missing part is back. Rediscover now without another retry delay.
+                return Some(0);
+            }
+            #[cfg(not(target_os = "linux"))]
+            futures_util::future::join_all(workers).await;
+            #[cfg(not(target_os = "linux"))]
+            if !monitor_connection_state.lock().await.ever_connected {
+                log::warn!("event=notification_workers_never_connected device_id={device_id}");
+                publish_status(false);
+            }
 
-        let never_connected = {
-            let state = monitor_connection_state.lock().await;
-            !state.ever_connected
+            Some(2)
         };
-        if never_connected {
-            log::warn!("event=notification_workers_never_connected device_id={device_id}");
-            emit_battery_monitor_status(
-                &app,
-                BatteryMonitorStatusEvent {
-                    id: device_id.clone(),
-                    connected: false,
-                    session_id,
-                },
-            );
-        }
-
+        #[cfg(target_os = "linux")]
+        let delay = tokio::select! {
+            biased;
+            _ = stop.wait_for(|value| *value) => return,
+            _ = current_link.closed() => {
+                publish_status(false);
+                Some(2)
+            }
+            delay = monitor => {
+                link = Some(current_link);
+                delay
+            },
+        };
+        #[cfg(not(target_os = "linux"))]
+        let delay = monitor.await;
+        let Some(delay) = delay else { return };
         log::debug!("event=notification_workers_finished device_id={device_id}");
 
         if *stop_rx.borrow() {
             disconnect_device(&adapter, &target_device).await;
             return;
         }
-        if wait_for_retry_or_stop(&mut stop_rx, Duration::from_secs(2)).await {
+        if wait_for_retry_or_stop(&mut stop_rx, Duration::from_secs(delay)).await {
             disconnect_device(&adapter, &target_device).await;
             return;
         }
@@ -925,12 +1137,16 @@ pub async fn list_battery_devices() -> Result<Vec<BleDeviceInfo>, String> {
     let adapter = get_adapter().await?;
 
     log::debug!("event=device_list_request");
+    #[cfg(target_os = "linux")]
+    let result = bluez::list_devices(&adapter).await?;
+    #[cfg(not(target_os = "linux"))]
     let devices = connected_devices_for_lookup(&adapter).await?;
     #[cfg(target_os = "windows")]
     let devices = filter_battery_devices(devices).await;
 
+    #[cfg(not(target_os = "linux"))]
     let mut result = Vec::new();
-
+    #[cfg(not(target_os = "linux"))]
     for device in devices.into_iter() {
         let name = match device.name() {
             Ok(n) => n.to_string(),
@@ -946,14 +1162,59 @@ pub async fn list_battery_devices() -> Result<Vec<BleDeviceInfo>, String> {
 
 #[tauri::command]
 pub async fn get_battery_info(id: String) -> Result<Vec<BatteryInfo>, String> {
+    let infos = poll_battery_info(id)
+        .await?
+        .ok_or("Device not found")?
+        .infos;
+    #[cfg(target_os = "linux")]
+    let infos = infos.into_iter().filter(BatteryInfo::identified).collect();
+    Ok(infos)
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct PollReading {
+    pub(crate) infos: Vec<BatteryInfo>,
+    pub(crate) reconnected: bool,
+    #[cfg(target_os = "linux")]
+    pub(crate) link: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+// None distinguishes a lost BlueZ link from a failed read on the same link.
+pub(crate) async fn poll_battery_info(id: String) -> Result<Option<PollReading>, String> {
     let adapter = get_adapter().await?;
+    #[cfg(target_os = "linux")]
+    let Some(target_device) = bluez::connected_device(&adapter, &id).await? else {
+        return Ok(None);
+    };
+    #[cfg(not(target_os = "linux"))]
     let target_device = get_target_device(&adapter, &id).await?;
 
+    #[cfg(target_os = "linux")]
+    let mut link = bluez::track_link(adapter.clone(), target_device.clone()).await;
+    let read = read_connected_battery(adapter, target_device, &id);
+    #[cfg(target_os = "linux")]
+    let infos = tokio::select! {
+        biased;
+        _ = link.closed() => return Ok(None),
+        result = read => result?,
+    };
+    #[cfg(not(target_os = "linux"))]
+    let infos = read.await?;
+    Ok(Some(PollReading {
+        infos,
+        reconnected: false,
+        #[cfg(target_os = "linux")]
+        link: Some(link),
+    }))
+}
+
+async fn read_connected_battery(
+    adapter: Adapter,
+    target_device: Device,
+    id: &str,
+) -> Result<Vec<BatteryInfo>, String> {
     log::debug!("event=connect_request mode=polling device_id={id}");
-    adapter
-        .connect_device(&target_device)
-        .await
-        .map_err(|e| e.to_string())?;
+    ble_call(adapter.connect_device(&target_device)).await?;
     log::debug!("event=connect_ok mode=polling device_id={id}");
 
     let contexts = get_battery_characteristic_contexts(&target_device).await?;
@@ -978,19 +1239,25 @@ pub(crate) async fn start_battery_notification_monitor_with_session(
     let initial_battery_infos;
 
     // Try to read initial battery info if the device is currently connected.
-    match get_target_device(&adapter, &id).await {
+    let target = get_target_device(&adapter, &id).await;
+    let connected = target.is_ok();
+    #[cfg(target_os = "linux")]
+    let initial_link = match &target {
+        Ok(device) => Some(bluez::track_link(adapter.clone(), device.clone()).await),
+        Err(_) => None,
+    };
+    match target {
         Ok(target_device) => {
             log::debug!("event=connect_request mode=notification device_id={id}");
-            adapter
-                .connect_device(&target_device)
+            ble_call(adapter.connect_device(&target_device))
                 .await
-                .map_err(|e| MonitorStartError::Transient(e.to_string()))?;
+                .map_err(MonitorStartError::Transient)?;
             log::debug!("event=connect_ok mode=notification device_id={id}");
 
             let contexts = get_battery_characteristic_contexts(&target_device)
                 .await
                 .map_err(MonitorStartError::Transient)?;
-            if contexts.is_empty() {
+            if contexts.is_empty() && !cfg!(target_os = "linux") {
                 return Err(MonitorStartError::Transient(
                     "Battery level characteristic not found".to_string(),
                 ));
@@ -999,18 +1266,7 @@ pub(crate) async fn start_battery_notification_monitor_with_session(
             initial_battery_infos = read_battery_infos_best_effort(&contexts).await;
 
             // Verify that at least one characteristic supports notifications.
-            let mut properties = Vec::new();
-            for context in contexts.iter() {
-                properties.push(
-                    context
-                        .characteristic
-                        .properties()
-                        .await
-                        .map(|props| (props.notify, props.indicate))
-                        .map_err(|error| error.to_string()),
-                );
-            }
-            notification_capability(properties)?;
+            notification_candidates(&contexts).await?;
         }
         Err(e) => {
             log::info!("event=device_missing_at_start device_id={id} error={e}");
@@ -1021,13 +1277,30 @@ pub(crate) async fn start_battery_notification_monitor_with_session(
     // Always use the connection watcher so that reconnections after a power-off
     // cycle obtain a fresh Device handle instead of reusing a potentially stale
     // one.
-    let app_c = app.clone();
-    let adapter_c = adapter.clone();
     let id_c = id.clone();
-    let stop_rx_c = stop_rx.clone();
 
+    #[cfg(target_os = "linux")]
+    let (registered, ready) = tokio::sync::oneshot::channel();
     let join_handles = vec![tokio::spawn(async move {
-        battery_connection_watcher(app_c, adapter_c, id_c, session_id, stop_rx_c).await;
+        #[cfg(target_os = "linux")]
+        {
+            // Do not publish an initial reading until the actor has applied the startup result.
+            let mut stop = stop_rx.clone();
+            tokio::select! {
+                _ = stop.wait_for(|value| *value) => return,
+                result = ready => if result.is_err() { return; }
+            }
+        }
+        battery_connection_watcher(
+            app,
+            adapter,
+            id_c,
+            session_id,
+            stop_rx,
+            #[cfg(target_os = "linux")]
+            initial_link,
+        )
+        .await;
     })];
 
     let task = MonitorTask {
@@ -1059,6 +1332,9 @@ pub(crate) async fn start_battery_notification_monitor_with_session(
     Ok(BatteryMonitorStartResult {
         session_id,
         battery_infos: initial_battery_infos,
+        connected,
+        #[cfg(target_os = "linux")]
+        registered,
     })
 }
 
@@ -1067,10 +1343,15 @@ pub async fn start_battery_notification_monitor(
     app: AppHandle,
     id: String,
 ) -> Result<Vec<BatteryInfo>, String> {
-    Ok(start_battery_notification_monitor_with_session(app, id)
+    let started = start_battery_notification_monitor_with_session(app, id)
         .await
-        .map_err(|error| error.to_string())?
-        .battery_infos)
+        .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "linux")]
+    let _ = started.registered.send(());
+    let infos = started.battery_infos;
+    #[cfg(target_os = "linux")]
+    let infos = infos.into_iter().filter(BatteryInfo::identified).collect();
+    Ok(infos)
 }
 
 #[tauri::command]
@@ -1107,10 +1388,10 @@ mod tests {
         ));
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     #[tokio::test]
     #[ignore = "requires a connected BLE battery device and Bluetooth access"]
-    async fn windows_battery_lookup_and_read_without_discovery_wait() {
+    async fn battery_lookup_and_read_without_discovery_wait() {
         let devices = tokio::time::timeout(Duration::from_secs(15), list_battery_devices())
             .await
             .expect("battery device listing must finish before the UI timeout")
@@ -1213,6 +1494,12 @@ mod tests {
         let event = BatteryInfoNotificationEvent {
             id: "device-1".to_string(),
             battery_info: BatteryInfo {
+                #[cfg(target_os = "linux")]
+                source: Some(bluez::Source {
+                    id: 42,
+                    pending: false,
+                    part_count: 2,
+                }),
                 battery_level: Some(80),
                 user_description: Some("Central".to_string()),
             },
@@ -1222,6 +1509,7 @@ mod tests {
         assert_eq!(json["id"], "device-1");
         assert_eq!(json["battery_info"]["battery_level"], 80);
         assert!(json.get("session_id").is_none());
+        assert!(json["battery_info"].get("source").is_none());
         let decoded: BatteryInfoNotificationEvent =
             serde_json::from_value(json).expect("deserialize event");
         assert_eq!(decoded.session_id, 0);
