@@ -36,6 +36,9 @@ pub struct MonitorDevice {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     pub battery_infos: Vec<MonitorBatteryInfo>,
+    #[cfg(target_os = "linux")]
+    #[serde(skip)]
+    pub(crate) missing_parts: Vec<MonitorBatteryInfo>,
     pub is_disconnected: bool,
     pub is_collapsed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -51,6 +54,12 @@ pub struct MonitorDevice {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub struct MonitorBatteryInfo {
+    #[cfg(target_os = "linux")]
+    #[serde(skip)]
+    pub(crate) source: Option<ble::bluez::Source>,
+    #[cfg(target_os = "linux")]
+    #[serde(default)]
+    pub(crate) name_is_unique: bool,
     pub battery_level: Option<u8>,
     pub user_description: Option<String>,
     pub observed_at_unix_ms: Option<u64>,
@@ -136,8 +145,14 @@ enum Request {
     MonitorStarted {
         token: u64,
         id: String,
+        started: ble::BatteryMonitorStartResult,
+    },
+    #[cfg(target_os = "linux")]
+    MonitorReadings(String, u64, Vec<ble::BatteryInfo>),
+    #[cfg(target_os = "linux")]
+    MonitorUnsupported {
+        id: String,
         session_id: u64,
-        infos: Vec<ble::BatteryInfo>,
     },
     MonitorFailed {
         token: u64,
@@ -508,8 +523,9 @@ fn valid_timestamp(value: Option<&Value>) -> Option<u64> {
     value.and_then(Value::as_u64)
 }
 
-fn normalize_battery_infos(value: Option<&Value>) -> Vec<MonitorBatteryInfo> {
-    value
+fn normalize_battery_infos(device: &Map<String, Value>) -> Vec<MonitorBatteryInfo> {
+    device
+        .get("batteryInfos")
         .and_then(Value::as_array)
         .map(|infos| {
             infos
@@ -525,6 +541,14 @@ fn normalize_battery_infos(value: Option<&Value>) -> Vec<MonitorBatteryInfo> {
                             _ => None,
                         });
                     Some(MonitorBatteryInfo {
+                        #[cfg(target_os = "linux")]
+                        source: None,
+                        #[cfg(target_os = "linux")]
+                        name_is_unique: object.get("name_is_unique") == Some(&Value::Bool(true))
+                            && device
+                                .get("duplicateBatteryNames")
+                                .and_then(Value::as_array)
+                                .is_some_and(|names| !names.contains(&json!(user_description))),
                         battery_level: valid_level(object.get("battery_level")),
                         user_description,
                         observed_at_unix_ms: valid_timestamp(object.get("observed_at_unix_ms")),
@@ -594,7 +618,9 @@ pub fn normalize_devices(raw: Option<Value>) -> Vec<MonitorDevice> {
                 id,
                 name,
                 display_name,
-                battery_infos: normalize_battery_infos(object.get("batteryInfos")),
+                battery_infos: normalize_battery_infos(&object),
+                #[cfg(target_os = "linux")]
+                missing_parts: Vec::new(),
                 is_disconnected: true,
                 is_collapsed: object
                     .get("isCollapsed")
@@ -617,27 +643,161 @@ fn unix_now_ms() -> u64 {
 }
 
 fn annotate_infos(infos: &[ble::BatteryInfo], observed_at: u64) -> Vec<MonitorBatteryInfo> {
-    infos
+    let infos = infos
         .iter()
-        .map(|info| match info.battery_level {
-            Some(level) if level <= 100 => MonitorBatteryInfo {
-                battery_level: Some(level),
+        .map(|info| {
+            let level = info
+                .battery_level
+                .filter(|&n| n <= 100 && info.identified());
+            MonitorBatteryInfo {
+                #[cfg(target_os = "linux")]
+                source: info.source,
+                #[cfg(target_os = "linux")]
+                name_is_unique: false,
+                battery_level: level,
                 user_description: info.user_description.clone(),
-                observed_at_unix_ms: Some(observed_at),
-                last_read_succeeded: true,
-            },
-            _ => MonitorBatteryInfo {
-                battery_level: None,
-                user_description: info.user_description.clone(),
-                observed_at_unix_ms: None,
-                last_read_succeeded: false,
-            },
+                observed_at_unix_ms: level.map(|_| observed_at),
+                last_read_succeeded: level.is_some(),
+            }
         })
-        .collect()
+        .collect();
+    #[cfg(target_os = "linux")]
+    let infos = verify_part_names(infos);
+    infos
 }
 
-fn part_key(description: Option<&str>) -> Option<&str> {
-    description
+// Auto may finish reading the last name in a later, single-part update.
+#[cfg(target_os = "linux")]
+fn verify_part_names(mut infos: Vec<MonitorBatteryInfo>) -> Vec<MonitorBatteryInfo> {
+    if infos.iter().all(|part| {
+        part.source
+            .is_some_and(|s| !s.pending && s.part_count == infos.len())
+    }) {
+        let mut counts = HashMap::new();
+        for part in &infos {
+            *counts.entry(part.user_description.clone()).or_insert(0) += 1;
+        }
+        for part in &mut infos {
+            part.name_is_unique = counts[&part.user_description] == 1;
+        }
+    }
+    infos
+}
+
+impl MonitorDevice {
+    #[cfg(target_os = "linux")]
+    fn with_missing_parts(mut self) -> Self {
+        // A confirmed baseline takes precedence over a provisional reading.
+        self.battery_infos.splice(..0, self.missing_parts.drain(..));
+        self
+    }
+
+    fn set_battery_infos(&mut self, infos: Vec<MonitorBatteryInfo>) {
+        #[cfg(target_os = "linux")]
+        self.missing_parts.append(&mut self.battery_infos);
+        self.battery_infos = infos;
+        #[cfg(target_os = "linux")]
+        {
+            // Remember duplicates even when a later discovery sees only one side.
+            let names = self
+                .extra
+                .entry("duplicateBatteryNames")
+                .or_insert_with(|| json!([]));
+            let Some(duplicates) = names.as_array_mut() else {
+                self.missing_parts.clear();
+                return;
+            };
+            // A pending handle can still display its old label after that label moved.
+            let stale = |part: &MonitorBatteryInfo| {
+                part.name_is_unique && part.source.is_some_and(ble::bluez::Source::unresolved)
+            };
+            let mut seen = HashSet::new();
+            for part in &self.battery_infos {
+                if !stale(part) && !seen.insert(part.user_description.clone()) {
+                    let name = json!(part.user_description);
+                    if !duplicates.contains(&name) {
+                        duplicates.push(name);
+                    }
+                }
+            }
+            self.battery_infos
+                .retain(|part| !stale(part) || !seen.contains(&part.user_description));
+            for part in &mut self.battery_infos {
+                part.name_is_unique &= !duplicates.contains(&json!(part.user_description));
+            }
+            // Keep only verified, unmatched levels, outside the tray and storage.
+            self.missing_parts.retain_mut(|old| {
+                if duplicates.contains(&json!(old.user_description)) {
+                    // A shared name is usable only on the same link and original handle.
+                    old.last_read_succeeded = false;
+                    return seen.contains(&old.user_description)
+                        && old.battery_level.is_some()
+                        && old.source.is_some_and(|s| {
+                            !s.pending && s.part_count > self.battery_infos.len()
+                        })
+                        && !self.battery_infos.iter().any(|new| same_handle(old, new));
+                }
+                let keep = old.name_is_unique
+                    && old.battery_level.is_some()
+                    && !self.battery_infos.iter().any(|new| {
+                        // A recovered name alone cannot replace a verified level.
+                        new.battery_level.is_some()
+                            && old.user_description == new.user_description
+                            && (new.name_is_unique || same_handle(old, new))
+                    });
+                old.source = None;
+                keep
+            });
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn same_handle(old: &MonitorBatteryInfo, new: &MonitorBatteryInfo) -> bool {
+    old.source
+        .zip(new.source)
+        .is_some_and(|(a, b)| a.id == b.id)
+}
+
+fn part_index(previous: &[MonitorBatteryInfo], info: &MonitorBatteryInfo) -> Option<usize> {
+    previous.iter().position(|old| {
+        let same_name = old.user_description == info.user_description;
+        #[cfg(target_os = "linux")]
+        if let (Some(a), Some(b)) = (old.source, info.source)
+            && a.id == b.id
+            && a.part_count == b.part_count
+        {
+            return same_name || b.pending || (a.pending && a.part_count == 1);
+        }
+        #[cfg(target_os = "linux")]
+        if info.source.is_some() {
+            // A handle or layout can change on rediscovery. Only verified names survive.
+            return same_name && old.name_is_unique && info.name_is_unique;
+        }
+        same_name
+    })
+}
+
+fn merge_info(
+    previous: Option<&MonitorBatteryInfo>,
+    mut info: MonitorBatteryInfo,
+) -> Option<MonitorBatteryInfo> {
+    #[cfg(target_os = "linux")]
+    if info.source.is_some_and(ble::bluez::Source::unresolved) {
+        // Only the last confirmed value for this characteristic can be shown as stale.
+        return Some(MonitorBatteryInfo {
+            source: info.source,
+            last_read_succeeded: false,
+            ..previous?.clone()
+        });
+    }
+    if info.battery_level.is_none()
+        && let Some(old) = previous
+    {
+        info.battery_level = old.battery_level;
+        info.observed_at_unix_ms = old.observed_at_unix_ms;
+    }
+    Some(info)
 }
 
 fn merge_infos(
@@ -645,21 +805,24 @@ fn merge_infos(
     next: &[MonitorBatteryInfo],
 ) -> Vec<MonitorBatteryInfo> {
     next.iter()
-        .map(|info| {
+        .filter_map(|info| {
             if info.battery_level.is_some() {
-                return info.clone();
+                return Some(info.clone());
             }
-            let old = previous.iter().find(|old| {
-                part_key(old.user_description.as_deref())
-                    == part_key(info.user_description.as_deref())
-            });
-            old.map(|old| MonitorBatteryInfo {
-                battery_level: old.battery_level,
-                user_description: info.user_description.clone(),
-                observed_at_unix_ms: old.observed_at_unix_ms,
-                last_read_succeeded: false,
-            })
-            .unwrap_or_else(|| info.clone())
+            // A reused handle alone cannot transfer a stale level to a replacement.
+            #[cfg(target_os = "linux")]
+            if info.source.is_some_and(|source| !source.pending)
+                && previous.iter().any(|old| {
+                    same_handle(old, info)
+                        && !next
+                            .iter()
+                            .any(|new| new.user_description == old.user_description)
+                })
+            {
+                return Some(info.clone());
+            }
+            let old = part_index(previous, info).map(|index| &previous[index]);
+            merge_info(old, info.clone())
         })
         .collect()
 }
@@ -668,36 +831,38 @@ fn upsert_info(
     previous: &[MonitorBatteryInfo],
     info: MonitorBatteryInfo,
 ) -> Vec<MonitorBatteryInfo> {
-    let key = part_key(info.user_description.as_deref());
-    let Some(index) = previous
-        .iter()
-        .position(|old| part_key(old.user_description.as_deref()) == key)
-    else {
-        return previous.iter().cloned().chain([info]).collect();
-    };
+    #[cfg(target_os = "linux")]
+    if info.source.is_some_and(|source| source.part_count == 1) {
+        return merge_infos(previous, &[info]);
+    }
+    let index = part_index(previous, &info);
     let mut result = previous.to_vec();
-    result[index] = if info.battery_level.is_some() {
-        info
-    } else {
-        MonitorBatteryInfo {
-            battery_level: previous[index].battery_level,
-            user_description: info.user_description,
-            observed_at_unix_ms: previous[index].observed_at_unix_ms,
-            last_read_succeeded: false,
+    if let Some(info) = merge_info(index.map(|i| &previous[i]), info) {
+        match index {
+            Some(i) => result[i] = info,
+            None => {
+                #[cfg(target_os = "linux")]
+                result.retain(|old| !same_handle(old, &info));
+                result.push(info);
+            }
         }
-    };
+    }
+    #[cfg(target_os = "linux")]
+    let result = verify_part_names(result);
     result
 }
 
-fn mark_infos_failed(infos: &[MonitorBatteryInfo]) -> Vec<MonitorBatteryInfo> {
-    infos
-        .iter()
-        .cloned()
-        .map(|mut info| {
-            info.last_read_succeeded = false;
-            info
-        })
-        .collect()
+fn mark_infos_failed(device: &mut MonitorDevice) {
+    #[cfg(target_os = "linux")]
+    device.missing_parts.retain(|part| part.name_is_unique);
+    for info in &mut device.battery_infos {
+        info.last_read_succeeded = false;
+        // A new link can reuse both handles in the opposite order.
+        #[cfg(target_os = "linux")]
+        if !info.name_is_unique {
+            info.source = None;
+        }
+    }
 }
 
 fn apply_collapse(device: &mut MonitorDevice, auto_collapse: bool) {
@@ -784,12 +949,41 @@ fn edge_notification_messages(
         if !config_notification_enabled(config, enabled_key) {
             return;
         }
-        for index in 0..current_state.len().min(previous_state.len()) {
-            if previous_state[index] || !current_state[index] {
+        #[cfg(target_os = "linux")]
+        let mut reported = HashMap::new();
+        for (index, &triggered) in current_state.iter().enumerate() {
+            #[cfg(not(target_os = "linux"))]
+            let old = index;
+            #[cfg(target_os = "linux")]
+            let Some(old) = part_index(previous, &current[index])
+                .filter(|&old| previous[old].battery_level.is_some())
+            else {
+                continue;
+            };
+            if previous_state.get(old) != Some(&false) || !triggered {
                 continue;
             }
             let part = current.get(index);
             let description = part.and_then(|part| part.user_description.as_deref());
+            // An exchange can happen between polls. For complete readings, only
+            // alert on an increase in affected parts sharing the same name.
+            #[cfg(target_os = "linux")]
+            if !previous[old].name_is_unique && current.iter().all(|p| p.battery_level.is_some()) {
+                let count = |parts: &[MonitorBatteryInfo], states: &[bool]| {
+                    parts
+                        .iter()
+                        .zip(states)
+                        .filter(|(p, active)| {
+                            **active && p.user_description.as_deref() == description
+                        })
+                        .count()
+                };
+                let sent = reported.entry(description).or_insert(0);
+                if count(current, current_state) <= count(previous, previous_state) + *sent {
+                    continue;
+                }
+                *sent += 1;
+            }
             let label = part.map(|_| part_display_name(device, description));
             let has_custom = label
                 .as_deref()
@@ -844,10 +1038,13 @@ fn emit_edge_notifications(
     device: &MonitorDevice,
     previous: &[MonitorBatteryInfo],
     current: &[MonitorBatteryInfo],
-) {
+) -> bool {
+    let mut notified = false;
     for message in edge_notification_messages(config, device, previous, current) {
         send_notification(app, message);
+        notified = true;
     }
+    notified
 }
 
 fn emit_connection_notification(
@@ -984,6 +1181,26 @@ pub fn on_battery_monitor_status(payload: ble::BatteryMonitorStatusEvent) {
         return;
     };
     enqueue_observation(service, Request::MonitorStatus(payload));
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn on_battery_monitor_readings(
+    id: &str,
+    session_id: u64,
+    infos: Vec<ble::BatteryInfo>,
+) {
+    if let Some(service) = SERVICE.get() {
+        let request = Request::MonitorReadings(id.to_owned(), session_id, infos);
+        let _ = service.tx.send(request).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn on_battery_monitor_unsupported(id: String, session_id: u64) {
+    if let Some(service) = SERVICE.get() {
+        let request = Request::MonitorUnsupported { id, session_id };
+        let _ = service.tx.send(request).await;
+    }
 }
 
 fn enqueue_observation(service: &MonitorService, request: Request) {
@@ -1212,13 +1429,32 @@ async fn actor_loop(
             Request::PollBatchResult { token, results } => {
                 core.handle_poll_batch_result(token, results);
             }
-            Request::MonitorStarted {
-                token,
-                id,
-                session_id,
-                infos,
-            } => {
-                core.handle_monitor_started(token, &id, session_id, &infos);
+            Request::MonitorStarted { token, id, started } => {
+                core.handle_monitor_started(token, &id, started);
+            }
+            #[cfg(target_os = "linux")]
+            Request::MonitorReadings(id, session_id, infos) => {
+                if config_fetch_interval(&core.snapshot.config).is_none()
+                    && is_current_monitor_session(&core.active_monitor_sessions, &id, session_id)
+                    && core.apply_poll_result(&id, Ok(infos))
+                {
+                    core.publish_observation();
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Request::MonitorUnsupported { id, session_id } => {
+                if is_current_monitor_session(&core.active_monitor_sessions, &id, session_id) {
+                    log::warn!(
+                        "event=monitor_ended session_id={session_id} error={}",
+                        ble::MonitorStartError::UnsupportedNotifications
+                    );
+                    core.active_monitor_sessions.remove(&id);
+                    core.active_monitors.remove(&id);
+                    core.spawn_stop_monitor(id.clone(), Some(session_id));
+                    if core.apply_monitor_failure(&id) {
+                        core.publish_observation();
+                    }
+                }
             }
             Request::MonitorFailed { token, id, error } => {
                 core.handle_monitor_failed(token, &id, error);
@@ -1488,6 +1724,8 @@ impl MonitorCore {
             name: device.name,
             display_name: None,
             battery_infos: Vec::new(),
+            #[cfg(target_os = "linux")]
+            missing_parts: Vec::new(),
             is_disconnected: disconnected,
             is_collapsed: disconnected && self.auto_collapse(),
             connection_status_known: Some(false),
@@ -1694,12 +1932,7 @@ impl MonitorCore {
             ))
             .await;
             let request = match result {
-                Ok(started) => Request::MonitorStarted {
-                    token,
-                    id,
-                    session_id: started.session_id,
-                    infos: started.battery_infos,
-                },
+                Ok(started) => Request::MonitorStarted { token, id, started },
                 Err(error) => Request::MonitorFailed { token, id, error },
             };
             let _ = tx.send(request).await;
@@ -1761,9 +1994,9 @@ impl MonitorCore {
         &mut self,
         token: u64,
         id: &str,
-        session_id: u64,
-        infos: &[ble::BatteryInfo],
+        started: ble::BatteryMonitorStartResult,
     ) {
+        let session_id = started.session_id;
         if token != self.monitor_token
             || config_fetch_interval(&self.snapshot.config).is_some()
             || self.device_index(id).is_none()
@@ -1781,9 +2014,11 @@ impl MonitorCore {
         self.active_monitors.insert(id.to_string());
         self.active_monitor_sessions
             .insert(id.to_string(), session_id);
-        if self.apply_initial_infos(id, infos) {
+        if self.apply_initial_infos(id, &started) {
             self.publish_observation();
         }
+        #[cfg(target_os = "linux")]
+        let _ = started.registered.send(());
     }
 
     fn handle_monitor_failed(&mut self, token: u64, id: &str, error: ble::MonitorStartError) {
@@ -1857,19 +2092,19 @@ impl MonitorCore {
         Ok(())
     }
 
-    fn apply_initial_infos(&mut self, id: &str, infos: &[ble::BatteryInfo]) -> bool {
+    fn apply_initial_infos(&mut self, id: &str, started: &ble::BatteryMonitorStartResult) -> bool {
         let Some(index) = self.device_index(id) else {
             return false;
         };
         let now = unix_now_ms();
-        let annotated = annotate_infos(infos, now);
+        let annotated = annotate_infos(&started.battery_infos, now);
         let auto_collapse = self.auto_collapse();
         let device = &mut self.snapshot.devices[index];
         if annotated.is_empty() {
-            device.battery_infos = mark_infos_failed(&device.battery_infos);
-            device.is_disconnected = true;
+            mark_infos_failed(device);
+            device.is_disconnected = !started.connected;
         } else {
-            device.battery_infos = merge_infos(&device.battery_infos, &annotated);
+            device.set_battery_infos(merge_infos(&device.battery_infos, &annotated));
             device.is_disconnected = false;
         }
         device.connection_status_known = Some(true);
@@ -1884,7 +2119,7 @@ impl MonitorCore {
         };
         let auto_collapse = self.auto_collapse();
         let device = &mut self.snapshot.devices[index];
-        device.battery_infos = mark_infos_failed(&device.battery_infos);
+        mark_infos_failed(device);
         device.is_disconnected = true;
         device.connection_status_known = Some(true);
         device.connection_observed_at_unix_ms = Some(unix_now_ms());
@@ -1905,6 +2140,8 @@ impl MonitorCore {
         match result {
             Ok(infos) => {
                 let annotated = annotate_infos(&infos, now);
+                #[cfg(target_os = "linux")]
+                let previous = previous.with_missing_parts();
                 record_history(&self.app, &previous, &annotated);
                 emit_edge_notifications(
                     &self.app,
@@ -1914,7 +2151,7 @@ impl MonitorCore {
                     &annotated,
                 );
                 let mut next = previous.clone();
-                next.battery_infos = merge_infos(&previous.battery_infos, &annotated);
+                next.set_battery_infos(merge_infos(&previous.battery_infos, &annotated));
                 next.is_disconnected = false;
                 next.connection_status_known = Some(true);
                 next.connection_observed_at_unix_ms = Some(now);
@@ -1930,7 +2167,7 @@ impl MonitorCore {
                     crate::diagnostics::device_ref(id)
                 );
                 let mut next = previous.clone();
-                next.battery_infos = mark_infos_failed(&previous.battery_infos);
+                mark_infos_failed(&mut next);
                 next.is_disconnected = true;
                 next.connection_status_known = Some(true);
                 next.connection_observed_at_unix_ms = Some(now);
@@ -1965,7 +2202,9 @@ impl MonitorCore {
         let annotated = annotate_infos(&[payload.battery_info], now);
         record_history(&self.app, &previous, &annotated);
         let next_infos = upsert_info(&previous.battery_infos, annotated[0].clone());
-        emit_edge_notifications(
+        #[cfg(target_os = "linux")]
+        let previous = previous.with_missing_parts();
+        let notified = emit_edge_notifications(
             &self.app,
             &self.snapshot.config,
             &previous,
@@ -1973,7 +2212,13 @@ impl MonitorCore {
             &next_infos,
         );
         let mut next = previous;
-        next.battery_infos = next_infos;
+        next.set_battery_infos(next_infos);
+        if notified {
+            // A live update can cross the threshold while another name is still pending.
+            #[cfg(target_os = "linux")]
+            next.missing_parts
+                .retain(|old| old.user_description != annotated[0].user_description);
+        }
         next.is_disconnected = false;
         next.connection_status_known = Some(true);
         next.connection_observed_at_unix_ms = Some(now);
@@ -2004,12 +2249,13 @@ impl MonitorCore {
         let mut next = previous.clone();
         let next_disconnected = !payload.connected;
         if next_disconnected
-            && previous
-                .battery_infos
-                .iter()
-                .any(|info| info.last_read_succeeded)
+            && (cfg!(target_os = "linux")
+                || previous
+                    .battery_infos
+                    .iter()
+                    .any(|info| info.last_read_succeeded))
         {
-            next.battery_infos = mark_infos_failed(&previous.battery_infos);
+            mark_infos_failed(&mut next);
         }
         if previous.is_disconnected == next_disconnected
             && previous.connection_status_known == Some(true)
@@ -2048,7 +2294,7 @@ async fn read_poll_with_retries(
     for attempt in 0..max_attempts {
         let read = tokio::time::timeout(
             Duration::from_secs(20),
-            ble::get_battery_info(id.to_string()),
+            ble::poll_battery_info(id.to_string()),
         )
         .await;
         match read {
@@ -2412,6 +2658,9 @@ mod tests {
             Ok(ble::BatteryMonitorStartResult {
                 session_id: 7,
                 battery_infos: Vec::new(),
+                connected: true,
+                #[cfg(target_os = "linux")]
+                registered: oneshot::channel().0,
             })
         })
         .await
@@ -2435,6 +2684,10 @@ mod tests {
 
     fn info(level: Option<u8>, description: Option<&str>) -> MonitorBatteryInfo {
         MonitorBatteryInfo {
+            #[cfg(target_os = "linux")]
+            source: None,
+            #[cfg(target_os = "linux")]
+            name_is_unique: false,
             battery_level: level,
             user_description: description.map(ToOwned::to_owned),
             observed_at_unix_ms: Some(1),
@@ -2533,6 +2786,122 @@ mod tests {
             .collect();
         assert!(edges.is_empty());
         assert!(config["pushNotification"].as_bool().unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn alternating_descriptions_do_not_mix_split_levels() {
+        let part = |id, level: Option<u8>| MonitorBatteryInfo {
+            source: Some(ble::bluez::Source {
+                id,
+                pending: level.is_none(),
+                part_count: 2,
+            }),
+            ..info(level, level.map(|_| "Shared"))
+        };
+        let left = part(1, Some(50));
+        let right = part(2, Some(10));
+        let before = vec![left.clone()];
+        let partial = merge_infos(&before, &[part(1, None), right.clone()]);
+        assert_eq!(
+            partial,
+            upsert_info(&upsert_info(&before, part(1, None)), right.clone())
+        );
+        assert_eq!(partial[0].battery_level, Some(50));
+        assert!(!partial[0].last_read_succeeded);
+        let mut device =
+            normalize_devices(Some(json!([{"id":"device","name":"Keyboard"}]))).remove(0);
+        let config = normalize_config(Some(
+            json!({"pushNotification":true,"lowBatteryThreshold":20}),
+        ));
+        assert!(edge_notification_messages(&config, &device, &before, &partial).is_empty());
+        let next = upsert_info(&partial, part(1, Some(10)));
+        assert_eq!(
+            edge_notification_messages(&config, &device, &partial, &next).len(),
+            1
+        );
+
+        let swapped = [part(1, Some(10)), part(2, Some(50))];
+
+        let single = |id, level| MonitorBatteryInfo {
+            source: Some(ble::bluez::Source {
+                id,
+                pending: false,
+                part_count: 1,
+            }),
+            name_is_unique: true,
+            ..info(Some(level), Some("Shared"))
+        };
+        // Only a real drop should alert when a missing side returns on the same link.
+        let mut twins = device.clone();
+        twins.set_battery_infos(vec![left.clone(), right.clone()]);
+        assert!(
+            edge_notification_messages(&config, &twins, &twins.battery_infos, &swapped).is_empty()
+        );
+        twins.set_battery_infos(vec![single(2, 10)]);
+        let mut twins = twins.with_missing_parts();
+        let alerts = |current: &[MonitorBatteryInfo]| {
+            edge_notification_messages(&config, &twins, &twins.battery_infos, current).len()
+        };
+        assert_eq!(alerts(&swapped), 0);
+        assert_eq!(alerts(&[part(1, Some(10)), part(3, Some(50))]), 0);
+        assert_eq!(alerts(&next), 1);
+        assert!(edge_notification_messages(&config, &device, &partial, &swapped).is_empty());
+        mark_infos_failed(&mut twins);
+        assert!(
+            edge_notification_messages(&config, &twins, &twins.battery_infos, &next).is_empty()
+        );
+
+        // A confirmed side can disappear and move before the next valid reading.
+        device.set_battery_infos(vec![single(1, 50)]);
+        device.set_battery_infos(vec![]);
+        assert!(device.battery_infos.is_empty());
+
+        // A recovered name with no level must not consume the comparison value.
+        let mut retry = device.clone();
+        let mut invalid = single(2, 10);
+        invalid.battery_level = None;
+        invalid.last_read_succeeded = false;
+        retry.set_battery_infos(vec![invalid]);
+        assert_eq!(retry.missing_parts[0].battery_level, Some(50));
+
+        // Either name can be the last one to resolve after the missing side moves.
+        let mut other = part(3, Some(75));
+        other.user_description = Some("Left".into());
+        for (first, retry) in [(&right, &other), (&other, &right)] {
+            let mut split = device.clone();
+            split.set_battery_infos(vec![first.clone()]);
+            let complete = upsert_info(&split.battery_infos, retry.clone());
+            let mut split = split.with_missing_parts();
+            let messages = |d: &MonitorDevice| {
+                edge_notification_messages(&config, d, &d.battery_infos, &complete)
+            };
+            assert_eq!(messages(&split).len(), 1);
+            split.set_battery_infos(complete.clone());
+            assert!(messages(&split).is_empty());
+        }
+
+        let mut device = device.with_missing_parts();
+        let returned = [single(2, 10)];
+        let edges =
+            |d: &MonitorDevice| edge_notification_messages(&config, d, &d.battery_infos, &returned);
+        assert_eq!(edges(&device).len(), 1);
+        device.set_battery_infos(merge_infos(&device.battery_infos, &returned));
+        assert_eq!(device.battery_infos.len(), 1);
+        assert!(edges(&device).is_empty());
+        device.set_battery_infos(vec![part(2, Some(10))]);
+        assert!(device.missing_parts.is_empty());
+
+        // A single visible side does not make a previously shared name unique.
+        device.set_battery_infos(partial);
+        device.set_battery_infos(upsert_info(&device.battery_infos, single(1, 50)));
+        assert!(
+            edge_notification_messages(&config, &device, &device.battery_infos, &swapped)
+                .is_empty()
+        );
+        let saved = normalize_devices(Some(json!([device]))).remove(0);
+        assert_eq!(saved.battery_infos.len(), 1);
+        assert_eq!(part_index(&saved.battery_infos, &single(2, 10)), None);
     }
 
     #[test]

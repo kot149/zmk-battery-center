@@ -225,6 +225,8 @@ mod tests {
             name: "Keyboard".into(),
             display_name: None,
             battery_infos: infos,
+            #[cfg(target_os = "linux")]
+            missing_parts: Vec::new(),
             is_disconnected: false,
             is_collapsed: false,
             connection_status_known: Some(true),
@@ -236,6 +238,10 @@ mod tests {
 
     fn info(level: Option<u8>, description: Option<&str>) -> MonitorBatteryInfo {
         MonitorBatteryInfo {
+            #[cfg(target_os = "linux")]
+            source: None,
+            #[cfg(target_os = "linux")]
+            name_is_unique: false,
             battery_level: level,
             user_description: description.map(ToOwned::to_owned),
             observed_at_unix_ms: Some(1),
