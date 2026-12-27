@@ -61,7 +61,7 @@ impl ksni::Tray for LinuxTray {
         vec![self.icon.clone()]
     }
 
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         crate::window::toggle_main_window(&self.app);
     }
 
@@ -85,18 +85,18 @@ impl ksni::Tray for LinuxTray {
         vec![
             StandardItem {
                 label: "Show".into(),
-                activate: Box::new(|this: &mut Self| {
+                activate: Box::new(|this: &mut Self, _| {
                     crate::window::show_main_window(&this.app);
                 }),
                 ..Default::default()
             }
             .into(),
-            SubMenu {
+            Submenu {
                 label: "Control".into(),
                 submenu: vec![
                     StandardItem {
                         label: "Refresh window".into(),
-                        activate: Box::new(|this: &mut Self| {
+                        activate: Box::new(|this: &mut Self, _| {
                             crate::window::refresh_main_window(&this.app);
                         }),
                         ..Default::default()
@@ -104,7 +104,7 @@ impl ksni::Tray for LinuxTray {
                     .into(),
                     StandardItem {
                         label: manual_label.into(),
-                        activate: Box::new(|this: &mut Self| {
+                        activate: Box::new(|this: &mut Self, _| {
                             toggle_config(&this.app, "manualWindowPositioning");
                         }),
                         ..Default::default()
@@ -112,7 +112,7 @@ impl ksni::Tray for LinuxTray {
                     .into(),
                     StandardItem {
                         label: pin_label.into(),
-                        activate: Box::new(|this: &mut Self| {
+                        activate: Box::new(|this: &mut Self, _| {
                             toggle_config(&this.app, "pinWindow");
                         }),
                         ..Default::default()
@@ -122,7 +122,7 @@ impl ksni::Tray for LinuxTray {
                 ..Default::default()
             }
             .into(),
-            SubMenu {
+            Submenu {
                 label: "Help".into(),
                 submenu: [
                     ("Open GitHub repository", HelpAction::Url(REPOSITORY_URL)),
@@ -140,7 +140,7 @@ impl ksni::Tray for LinuxTray {
                 .map(|(label, action)| {
                     StandardItem {
                         label: label.into(),
-                        activate: Box::new(move |this: &mut Self| {
+                        activate: Box::new(move |this: &mut Self, _| {
                             action.open(&this.app, label);
                         }),
                         ..Default::default()
@@ -153,7 +153,7 @@ impl ksni::Tray for LinuxTray {
             .into(),
             StandardItem {
                 label: "About".into(),
-                activate: Box::new(|this: &mut Self| {
+                activate: Box::new(|this: &mut Self, _| {
                     crate::window::show_about_window(&this.app);
                 }),
                 ..Default::default()
@@ -162,7 +162,7 @@ impl ksni::Tray for LinuxTray {
             MenuItem::Separator,
             StandardItem {
                 label: "Quit".into(),
-                activate: Box::new(|this: &mut Self| {
+                activate: Box::new(|this: &mut Self, _| {
                     let app = this.app.clone();
                     tauri::async_runtime::spawn(crate::common::exit_app(app));
                 }),
@@ -440,15 +440,8 @@ pub fn init_tray(app_handle: AppHandle) {
         };
 
         #[cfg(target_os = "macos")]
-        {
-            if let Ok(icon_path) = app_handle.path().resolve(
-                "icons/icon_template.png",
-                tauri::path::BaseDirectory::Resource,
-            ) && let Ok(icon) = tauri::image::Image::from_path(&icon_path)
-            {
-                let _ = tray.set_icon(Some(icon));
-            }
-            let _ = tray.set_icon_as_template(true);
+        if let Err(error) = crate::tray_native_macos::restore_template_icon(&app_handle, &tray) {
+            log::warn!("event=tray_template_icon_init_failed error={error}");
         }
 
         tray.on_tray_icon_event(|tray_handle, event| {

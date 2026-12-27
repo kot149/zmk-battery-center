@@ -589,7 +589,10 @@ fn layout_overlay(button: &NSStatusBarButton, tray_target: &NSView, view: &Batte
     view.setNeedsDisplay(true);
 }
 
-fn restore_template_icon<R: Runtime>(app: &AppHandle<R>, tray: &TrayIcon<R>) -> Result<(), String> {
+pub(crate) fn restore_template_icon<R: Runtime>(
+    app: &AppHandle<R>,
+    tray: &TrayIcon<R>,
+) -> Result<(), String> {
     use tauri::image::Image;
     let icon_path = app
         .path()
@@ -599,9 +602,8 @@ fn restore_template_icon<R: Runtime>(app: &AppHandle<R>, tray: &TrayIcon<R>) -> 
         )
         .map_err(|e| e.to_string())?;
     let icon = Image::from_path(&icon_path).map_err(|e| e.to_string())?;
-    tray.set_icon(Some(icon)).map_err(|e| e.to_string())?;
-    tray.set_icon_as_template(true).map_err(|e| e.to_string())?;
-    Ok(())
+    tray.set_icon_templated(Some(icon))
+        .map_err(|e| e.to_string())
 }
 
 fn load_app_icon(icon_path: Option<&str>) -> Option<Retained<NSImage>> {

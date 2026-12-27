@@ -2,7 +2,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::{AppHandle, Manager, WebviewWindow};
 use webview2_com::{Microsoft::Web::WebView2::Win32::ICoreWebView2_3, TrySuspendCompletedHandler};
-use windows::core::{Interface, Result};
+use webview2_windows_core::{Interface, Result};
 
 use super::{WindowState, should_suspend};
 

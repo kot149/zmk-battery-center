@@ -70,7 +70,7 @@ fn reveal_main_window(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<
         let timestamp = gtk_window
             .window()
             .and_then(|window| window.downcast::<gdkx11::X11Window>().ok())
-            .map(|window| gdkx11::functions::x11_get_server_time(&window))
+            .map(|window| gdkx11::x11_get_server_time(&window))
             .unwrap_or(gtk::gdk::ffi::GDK_CURRENT_TIME as u32);
         gtk_window.present_with_time(timestamp);
     }

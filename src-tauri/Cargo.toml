@@ -26,10 +26,10 @@ tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-positioner = { version = "2.4.0", features = ["tray-icon"] }
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "sync"] }
-bluest = "0.6.9"
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "sync"] }
+bluest = "0.7.0"
 futures-util = "0.3.34"
-uuid = "1.29.0"
+uuid = "1.30.0"
 tauri-plugin-store = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-log = "2"
@@ -72,20 +72,22 @@ tauri-plugin-positioner = "2"
 tauri-plugin-single-instance = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gdkx11 = "0.18"
-gtk = "0.18"
-ksni = "0.3.7"
-notify-rust = "4.18.2"
+gdkx11 = "0.19"
+gtk = "0.19"
+ksni = "0.4.0"
+notify-rust = "4.19.1"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-zbus = "6.1.0"
+zbus = "6.9.0"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39.1"
-windows-core = "~0.62"
+windows-core = "~0.101"
+# WebView2 exposes COM interfaces from windows-core 0.62.
+webview2-windows-core = { package = "windows-core", version = "~0.62" }
 
 [target.'cfg(windows)'.dependencies.windows]
-version = "~0.62"
+version = "~0.101"
 features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
@@ -106,4 +108,4 @@ features = [
 
 [dev-dependencies]
 tempfile = "3"
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "test-util"] }
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "test-util"] }

@@ -177,10 +177,7 @@ fn sanitize_device_text(s: &str) -> String {
 
 async fn get_adapter() -> Result<Adapter, String> {
     log::debug!("event=adapter_request");
-    let adapter = Adapter::default()
-        .await
-        .ok_or("Bluetooth adapter not found")
-        .map_err(|e| e.to_string())?;
+    let adapter = Adapter::default().await.map_err(|e| e.to_string())?;
     adapter.wait_available().await.map_err(|e| e.to_string())?;
     log::debug!("event=adapter_ready");
     Ok(adapter)
