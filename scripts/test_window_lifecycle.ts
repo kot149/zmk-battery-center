@@ -324,8 +324,8 @@ async function main() {
         return { width: widget[2] - widget[0], dpi };
       };
       const { width: initialWidth, dpi } = await widgetWidth();
-      // Removing a column and adding it back only requires space already measured.
-      const narrowWidth = Math.min(initialWidth, Math.ceil((64 * dpi) / 96));
+      // The fixture has no reading: the role label and "--" use the narrowest layout.
+      const narrowWidth = Math.min(initialWidth, Math.ceil(((16 + 24 + 10) * dpi) / 96));
       for (const checked of [false, true]) {
         await battery.click();
         await waitFor(
