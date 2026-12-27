@@ -72,6 +72,7 @@ export function useBatteryChartData(options: {
   const pending = useRef(new Map<string, SequencedRecord>());
   const loading = useRef(false);
   const refreshNeeded = useRef(false);
+  const loadRef = useRef<() => Promise<void>>(null);
   const rangeRef = useRef({ rangeMs, customRange, smoothingWindow });
   rangeRef.current = { rangeMs, customRange, smoothingWindow };
 
@@ -123,15 +124,14 @@ export function useBatteryChartData(options: {
         setIsLoading(false);
         if (refreshNeeded.current) {
           refreshNeeded.current = false;
-          queueMicrotask(() => void loadRef.current());
+          queueMicrotask(() => void loadRef.current?.());
         }
       }
     }
   }, [device.name, device.id, rangeMs, customRange, smoothingWindow]);
-  const loadRef = useRef(load);
-  loadRef.current = load;
 
   useEffect(() => {
+    loadRef.current = load;
     if (readyDevice === device.id) void load();
     return () => {
       loadGeneration.current += 1;
@@ -152,7 +152,7 @@ export function useBatteryChartData(options: {
 
     const refresh = () => {
       if (loading.current) refreshNeeded.current = true;
-      else void loadRef.current();
+      else void loadRef.current?.();
     };
     const onHistory = (event: { payload: BatteryHistoryEvent }) => {
       const payload = event.payload;
@@ -209,7 +209,7 @@ export function useBatteryChartData(options: {
           unlistenHistory();
           return;
         }
-        unlistenShown = await listen("main-window-shown", () => void loadRef.current());
+        unlistenShown = await listen("main-window-shown", () => void loadRef.current?.());
         if (!active) {
           unlistenHistory();
           unlistenShown();
