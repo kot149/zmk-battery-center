@@ -27,7 +27,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-positioner = { version = "2.4.0", features = ["tray-icon"] }
 tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "sync"] }
-bluest = "0.7.0"
+bluest = { version = "0.7.0", features = ["serde"] }
 futures-util = "0.3.34"
 uuid = "1.30.0"
 tauri-plugin-store = "2"
@@ -83,8 +83,8 @@ zbus = "6.9.0"
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39.1"
 windows-core = "~0.101"
-# WebView2 exposes COM interfaces from windows-core 0.62.
-webview2-windows-core = { package = "windows-core", version = "~0.62" }
+# WebView2 and bluest expose COM interfaces and errors from windows-core 0.62.
+windows-core-062 = { package = "windows-core", version = "~0.62" }
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "~0.101"

@@ -187,8 +187,14 @@ fn format_device_id_for_store(device: &Device) -> String {
     device.id().to_string()
 }
 
-fn is_target_device(device: &Device, id: &str) -> bool {
-    device.id().to_string() == id
+fn parse_device_id(id: &str) -> Option<bluest::DeviceId> {
+    // Bluest deserializes an OsString on Windows and a UUID or Bluetooth address elsewhere.
+    #[cfg(windows)]
+    let value = serde_json::to_value(std::ffi::OsStr::new(id)).ok()?;
+    #[cfg(not(windows))]
+    let value = serde_json::Value::String(id.to_owned());
+
+    serde_json::from_value(value).ok()
 }
 
 #[inline]
@@ -209,21 +215,49 @@ async fn disconnect_device(adapter: &Adapter, device: &Device) {
     }
 }
 
+async fn find_connected_device(adapter: &Adapter, id: &str) -> Result<Option<Device>, String> {
+    let Some(id) = parse_device_id(id) else {
+        return Ok(None);
+    };
+    match adapter.open_device(&id).await {
+        Ok(device) if device.is_connected().await => return Ok(Some(device)),
+        Ok(_) => {}
+        Err(error) if error.kind() == bluest::error::ErrorKind::NotFound => {}
+        Err(error) => {
+            // FromIdAsync reports an invalid stored ID as E_INVALIDARG, not NotFound.
+            #[cfg(windows)]
+            if std::error::Error::source(&error)
+                .and_then(|source| source.downcast_ref::<windows_core_062::Error>())
+                .is_some_and(|e| e.code().0 == windows::Win32::Foundation::E_INVALIDARG.0)
+            {
+                return Ok(None);
+            }
+            return Err(error.to_string());
+        }
+    }
+
+    // CoreBluetooth can report a system-connected keyboard as disconnected locally.
+    #[cfg(target_os = "macos")]
+    {
+        Ok(connected_devices_for_lookup(adapter)
+            .await?
+            .into_iter()
+            .find(|device| device.id() == id))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    Ok(None)
+}
+
 async fn get_target_device(adapter: &Adapter, id: &str) -> Result<Device, String> {
     log::debug!("event=device_search device_id={id}");
-    let devices = connected_devices_for_lookup(adapter).await?;
-
-    let target = devices
-        .iter()
-        .find(|device| is_target_device(device, id))
-        .cloned()
+    let target = find_connected_device(adapter, id)
+        .await?
         .ok_or_else(|| "Device not found".to_string())?;
 
-    let name = target.name().unwrap_or_else(|_| "(unknown)".to_string());
     log::debug!(
-        "event=device_found device_id={} name={}",
-        format_device_id_for_store(&target),
-        name
+        "event=device_found device_id={id} name={}",
+        target.name().unwrap_or_else(|_| "(unknown)".to_string())
     );
 
     Ok(target)
@@ -641,26 +675,16 @@ async fn battery_connection_watcher(
             return;
         }
 
-        // Poll connected_devices_with_services instead of discover_devices.
-        // discover_devices starts an active BLE radio scan which is expensive:
-        // on Windows the WinRT BluetoothLEAdvertisementWatcher floods the
-        // message pump with callbacks, making the system tray menu unresponsive
-        // and the whole system sluggish — especially when multiple disconnected
-        // devices each run their own scan concurrently.
-        // ZMK keyboards reconnect through OS-level BLE bonding, so we only need
-        // to check whether the device has appeared in the connected list.
+        // Bonded keyboards reconnect through the OS. Active discovery can flood the
+        // Windows message pump when several disconnected devices are being watched.
         log::debug!("event=connection_poll device_id={device_id}");
         let target_device = loop {
-            match connected_devices_for_lookup(&adapter).await {
-                Ok(devices) => {
-                    if let Some(device) = devices
-                        .into_iter()
-                        .find(|d| is_target_device(d, &device_id))
-                    {
-                        log::debug!("event=connection_target_found device_id={device_id}");
-                        break device;
-                    }
+            match find_connected_device(&adapter, &device_id).await {
+                Ok(Some(device)) => {
+                    log::debug!("event=connection_target_found device_id={device_id}");
+                    break device;
                 }
+                Ok(None) => {}
                 Err(e) => {
                     log::warn!("event=connection_poll_failed device_id={device_id} error={e}");
                 }
@@ -695,13 +719,8 @@ async fn battery_connection_watcher(
             }
         };
 
-        // Check whether the device is already connected (returned in the connected-first batch).
-        let already_connected = connected_devices_for_lookup(&adapter)
-            .await
-            .map(|devs| devs.iter().any(|d| is_target_device(d, &device_id)))
-            .unwrap_or(false);
-
-        if !already_connected {
+        // Recheck after subscribing so a connection during setup cannot be missed.
+        if !target_device.is_connected().await {
             // Wait for ConnectionEvent::Connected.
             log::debug!("event=connection_wait device_id={device_id}");
             loop {
@@ -1104,10 +1123,27 @@ mod tests {
         ));
     }
 
-    #[cfg(target_os = "windows")]
-    #[tokio::test]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn restores_stored_device_id() {
+        #[cfg(windows)]
+        let id = r"BluetoothLE#BluetoothLE00:11:22:33:44:55-66:77:88:99:aa:bb";
+        #[cfg(target_os = "linux")]
+        let id = "00:11:22:AA:BB:FF";
+        #[cfg(target_os = "macos")]
+        let id = "a4c5ab32-7b5d-42fe-b39c-bbd4b06fde73";
+        assert_eq!(parse_device_id(id).unwrap().to_string(), id);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn ignores_invalid_stored_device_id() {
+        assert!(parse_device_id("nonexistent-device").is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires a connected BLE battery device and Bluetooth access"]
-    async fn windows_battery_lookup_and_read_without_discovery_wait() {
+    async fn battery_lookup_and_read_without_discovery_wait() {
         let devices = tokio::time::timeout(Duration::from_secs(15), list_battery_devices())
             .await
             .expect("battery device listing must finish before the UI timeout")
@@ -1122,10 +1158,11 @@ mod tests {
         .await
         .expect("registered device lookup must not wait for service discovery")
         .unwrap();
-        let infos = tokio::time::timeout(Duration::from_secs(10), async {
-            let contexts = get_battery_characteristic_contexts(&target).await?;
-            read_battery_infos_strict(&contexts).await
-        })
+        assert_eq!(target.id().to_string(), devices[0].id);
+        let infos = tokio::time::timeout(
+            Duration::from_secs(10),
+            get_battery_info(devices[0].id.clone()),
+        )
         .await
         .expect("battery read timed out")
         .unwrap();
