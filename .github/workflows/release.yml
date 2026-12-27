@@ -121,8 +121,10 @@ jobs:
     needs: [verify-versions, select-platforms]
     if: needs.select-platforms.outputs.macos_aarch64 == 'true'
     runs-on: macos-latest
-    permissions:
+    permissions: &release-permissions
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -142,8 +144,7 @@ jobs:
     needs: [verify-versions, select-platforms]
     if: needs.select-platforms.outputs.macos_x64 == 'true'
     runs-on: macos-latest
-    permissions:
-      contents: write
+    permissions: *release-permissions
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -163,8 +164,7 @@ jobs:
     needs: [verify-versions, select-platforms]
     if: needs.select-platforms.outputs.windows_x64 == 'true'
     runs-on: windows-latest
-    permissions:
-      contents: write
+    permissions: *release-permissions
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -182,8 +182,7 @@ jobs:
     needs: [verify-versions, select-platforms]
     if: needs.select-platforms.outputs.windows_arm64 == 'true'
     runs-on: windows-11-arm
-    permissions:
-      contents: write
+    permissions: *release-permissions
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -202,8 +201,7 @@ jobs:
     needs: [verify-versions, select-platforms]
     if: needs.select-platforms.outputs.linux_x64 == 'true'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    permissions: *release-permissions
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -222,8 +220,7 @@ jobs:
     needs: [verify-versions, select-platforms]
     if: needs.select-platforms.outputs.linux_arm64 == 'true'
     runs-on: ubuntu-24.04-arm
-    permissions:
-      contents: write
+    permissions: *release-permissions
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -108,6 +108,26 @@ runs:
         prerelease: true
         args: ${{ inputs.tauri-args }}
 
+    - name: Collect release assets
+      if: ${{ inputs.release == 'true' }}
+      id: release_assets
+      shell: bash
+      env:
+        ARTIFACT_JSON: ${{ steps.tauri_rel.outputs.artifactPaths }}
+      run: |
+        # tauri-action reports the .app directory before packaging it for upload.
+        {
+          echo 'paths<<EOF'
+          jq -er 'map(sub("[.]app$"; ".app.tar.gz")) | unique[]' <<< "$ARTIFACT_JSON"
+          echo 'EOF'
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Attest release build provenance
+      if: ${{ inputs.release == 'true' }}
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      with:
+        subject-path: ${{ steps.release_assets.outputs.paths }}
+
     - name: Convert artifact paths to relative and split (Unix)
       if: ${{ runner.os != 'Windows' && inputs.upload-artifact == 'true' }}
       id: relpath_unix
