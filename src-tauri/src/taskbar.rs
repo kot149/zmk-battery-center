@@ -837,8 +837,17 @@ impl Layout {
         }
     }
 
+    fn label_advance(&self) -> i32 {
+        // Adjacent text columns share padding without narrowing either glyph's drawing area.
+        if self.label > 0 && self.battery == 0 && self.percent > 0 {
+            self.label - 4
+        } else {
+            self.label
+        }
+    }
+
     fn width(&self) -> i32 {
-        self.app + self.label + self.battery + self.percent + 10
+        self.app + self.label_advance() + self.battery + self.percent + 10
     }
 }
 
@@ -941,7 +950,7 @@ fn draw(dc: HDC, mut bounds: RECT, dpi: i32, payload: &TrayBatteryPayload) -> bo
                     DT_CENTER,
                     label.unwrap_or_default(),
                 );
-                left += px(layout.label);
+                left += px(layout.label_advance());
             }
             if layout.battery > 0 {
                 draw_battery(dc, HBRUSH(brush.0), left + px(1), y, px(22), px(10), level);
