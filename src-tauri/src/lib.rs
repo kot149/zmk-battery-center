@@ -37,6 +37,14 @@ pub fn run() {
         }
     }
 
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
+        .enable_all()
+        .build()
+        .expect("failed to create async runtime");
+    tauri::async_runtime::set(runtime.handle().clone());
+
     let mut app = tauri::Builder::default()
         .plugin(tauri_plugin_os::init())
         .plugin(tauri_plugin_notification::init())
