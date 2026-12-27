@@ -825,9 +825,9 @@ impl Layout {
         };
         // Segoe UI at 13px uses about 7px per digit. "--" fits the smallest column.
         let percent = match max_level.unwrap_or(0) {
-            0..=9 => 24,
-            10..=99 => 31,
-            100.. => 38,
+            0..=9 => 22,
+            10..=99 => 29,
+            100.. => 36,
         };
         Self {
             app: width(AppIcon, 26),
