@@ -1,9 +1,11 @@
 import { chromium, type Browser, type Page } from "@playwright/test";
+import type { Monitor } from "@tauri-apps/api/window";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createServer } from "node:net";
+import { release } from "node:os";
 import assert from "node:assert/strict";
 
 const exec = promisify(execFile);
@@ -63,12 +65,24 @@ type Metrics = {
 
 async function main() {
   assert.equal(process.platform, "win32", "This lifecycle test uses the Windows tray");
-  const binary = resolve(root, "target/debug/zmk-battery-center.exe");
+  const binary = resolve(
+    root,
+    "target",
+    process.env.CARGO_BUILD_TARGET ?? "",
+    "debug/zmk-battery-center.exe",
+  );
   await mkdir(resolve(root, "test-results"), { recursive: true });
   const dataDir = await mkdtemp(resolve(root, "test-results/window-lifecycle-"));
+  const hasWidget = Number(release().split(".")[2]) >= 22000;
   await writeFile(
     resolve(dataDir, "config.json"),
-    JSON.stringify({ config: { pinWindow: true, fetchInterval: 1000 } }),
+    JSON.stringify({
+      config: {
+        pinWindow: true,
+        fetchInterval: 1000,
+        externalBatterySnapshot: true,
+      },
+    }),
   );
   await writeFile(
     resolve(dataDir, "devices.json"),
@@ -106,7 +120,20 @@ async function main() {
     app.once("spawn", done);
     app.once("error", reject);
   });
-  const driver = async (action: "click" | "quick-reopen" | "close" | "metrics") => {
+  const driver = async (
+    action:
+      | "click"
+      | "quick-reopen"
+      | "close"
+      | "metrics"
+      | "widget"
+      | "widget-invoke"
+      | "widget-click"
+      | "widget-position"
+      | "widget-menu"
+      | "tray-visible"
+      | "widget-double",
+  ) => {
     assert.equal(app.exitCode, null, `App exited early: ${output}`);
     const { stdout } = await exec("powershell", [
       "-NoProfile",
@@ -120,6 +147,23 @@ async function main() {
     return stdout.trim();
   };
   const metrics = async () => JSON.parse(await driver("metrics")) as Metrics;
+  const assertTray = (visible: boolean) =>
+    waitFor(
+      () => driver("tray-visible"),
+      (value) => value === (visible ? "True" : "False"),
+    );
+  const assertWidgetPosition = async () => {
+    const rects = await driver("widget-position");
+    const { widget, window } = JSON.parse(rects);
+    assert(
+      Math.abs(widget[0] + widget[2] - window[0] - window[2]) <= 2,
+      `Window must be centered on the widget: ${rects}`,
+    );
+    assert(
+      window[3] === widget[1] || window[1] === widget[3],
+      `Window must touch the widget vertically: ${rects}`,
+    );
+  };
   let browser: Browser | undefined;
   const samples: Record<string, Metrics | number | string> = {};
   const waitForSuspension = (offset: number) =>
@@ -128,9 +172,7 @@ async function main() {
       return (
         output
           .slice(offset)
-          .match(
-            /Suspended hidden main WebView|Main WebView declined suspension|Failed to suspend main WebView|Failed to schedule main WebView suspension/,
-          )?.[0] ?? ""
+          .match(/event=webview_suspend(?:ed|_declined|_failed|_schedule_failed)\b/)?.[0] ?? ""
       );
     }, Boolean);
   try {
@@ -142,7 +184,9 @@ async function main() {
       "Headless startup must not create WebView2 processes",
     );
 
-    const firstClickAt = Number(await driver("click"));
+    // The regular tray icon has not yet reported a position on cold startup.
+    if (hasWidget) await waitFor(() => driver("widget"), Boolean);
+    const firstClickAt = Number(await driver(hasWidget ? "widget-click" : "click"));
     await waitFor(async () => {
       try {
         return (await fetch(`http://127.0.0.1:${port}/json/version`)).ok;
@@ -168,6 +212,7 @@ async function main() {
     assert((await page.locator("#app").innerText()).length > 0, "Window must render content");
     const first = { page, duration: Date.now() - firstClickAt };
     samples.firstOpenMs = first.duration;
+    if (hasWidget) await assertWidgetPosition();
     assert.equal(
       await invoke<string>(first.page, "plugin:app|identifier"),
       "com.zmk-battery-center.lifecycle-test",
@@ -246,6 +291,79 @@ async function main() {
     );
     assert.equal(restored.devices[0]?.displayName, "Changed while hidden");
     await page.screenshot({ path: resolve(dataDir, "reopened.png") });
+    if (hasWidget) {
+      const visible = () => invoke<boolean>(page, "plugin:window|is_visible", { label: "main" });
+      await assertTray(false);
+      await driver("widget-menu");
+      await driver("widget-invoke");
+      await waitFor(visible, (value) => !value);
+
+      // Reopen from a different DPI without changing the desktop's display settings.
+      const scale = () => invoke<number>(page, "plugin:window|scale_factor", { label: "main" });
+      const initialScale = await scale();
+      const monitors = await invoke<Monitor[]>(page, "plugin:window|available_monitors");
+      const other = monitors.find((monitor) => monitor.scaleFactor !== initialScale);
+      if (other) {
+        await invoke(page, "plugin:window|set_position", {
+          label: "main",
+          value: { Physical: other.workArea.position },
+        });
+        await waitFor(scale, (value) => value === other.scaleFactor);
+      }
+      await driver("widget-invoke");
+      await waitFor(visible, Boolean);
+      await assertWidgetPosition();
+      await invoke(page, "monitor_update_config", { patch: { pinWindow: false } });
+      await page.getByRole("button", { name: "Settings" }).click();
+      const widget = () => driver("widget");
+      const percentage = page.getByRole("switch", { name: "Battery percentage" });
+      const icon = page.getByRole("switch", { name: "App icon" });
+      const battery = page.getByRole("switch", { name: "Battery icon" });
+      const widgetWidth = async () => {
+        const { widget, dpi } = JSON.parse(await driver("widget-position"));
+        return { width: widget[2] - widget[0], dpi };
+      };
+      const { width: initialWidth, dpi } = await widgetWidth();
+      // Removing a column and adding it back only requires space already measured.
+      const narrowWidth = Math.min(initialWidth, Math.ceil((64 * dpi) / 96));
+      for (const checked of [false, true]) {
+        await battery.click();
+        await waitFor(
+          () => battery.isChecked(),
+          (value) => value === checked,
+        );
+        await waitFor(widgetWidth, ({ width }) => width === (checked ? initialWidth : narrowWidth));
+        await invoke(page, "position_main_window_at_tray");
+        await assertWidgetPosition();
+        // A focus loss hides the unpinned window after 200 ms.
+        await delay(300);
+        assert(await visible(), "Changing widget width must not hide the main window");
+        assert(await icon.isVisible(), "Settings must remain open");
+      }
+      await page.screenshot({ path: resolve(dataDir, "taskbar-settings.png") });
+      await driver("widget-double");
+      await delay(300);
+      assert(await visible(), "Two clicks must restore the original visibility");
+      await assertWidgetPosition();
+      await icon.click();
+      await page.getByRole("switch", { name: "Role label" }).click();
+      await battery.click();
+      await percentage.click();
+      await waitFor(widget, (next) => !next);
+      await assertTray(true);
+      assert(await icon.isDisabled(), "The last component must stay selected");
+      await driver("click");
+      await waitFor(visible, (value) => !value);
+      await driver("click");
+      await waitFor(visible, Boolean);
+      await percentage.click();
+      await waitFor(widget, Boolean);
+      await assertTray(false);
+      await percentage.click();
+      await waitFor(widget, (next) => !next);
+      await assertTray(true);
+      await invoke(page, "monitor_update_config", { patch: { pinWindow: true } });
+    }
     const closeLogOffset = output.length;
     await driver("close");
     await waitFor(

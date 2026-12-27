@@ -14,7 +14,7 @@ A system tray app to monitor the battery level of ZMK-based keyboards, built wit
   - Multiple keyboards simultaneously
 - Record battery level history and display in a graph
 - Multi-platform: Windows, macOS, Linux (limited, see [here](#limitations-on-linux) for details)
-  [macOS only] Display battery level on the system tray (inspired by [ZMK Battery Bar](https://github.com/itouuuuuuuuu/zmk-battery-bar))
+- Display the first keyboard’s battery level in the macOS menu bar or on the Windows 11 taskbar (inspired by [ZMK Battery Bar](https://github.com/itouuuuuuuuu/zmk-battery-bar))
 - (Options)
   - Push notifications when
     - Keyboard battery level reaches / drops below a certain threshold
@@ -136,7 +136,7 @@ Window position may be misaligned if the OS has problems handling multiple monit
 
 You can manually move the window to the correct position to address this issue.
 
-1. Right click the tray icon
+1. Right-click the tray icon or the Windows 11 taskbar widget
 2. Click `Control` > `Manual window positioning` in the menu
 3. Now you can grab the top of the window to move it to any position you like
 

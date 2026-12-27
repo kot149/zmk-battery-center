@@ -65,7 +65,7 @@
   window.__TAURI_OS_PLUGIN_INTERNALS__ = {
     platform: seed.platform ?? "windows",
     eol: "\r\n",
-    version: "10.0",
+    version: "10.0.22631",
     family: "windows",
     os_type: "windows",
     arch: "x86_64",
@@ -106,7 +106,7 @@
     monitors: new Set(),
     invocations: [],
     revision: saved?.revision ?? 0,
-    config: clone(saved?.config ?? { ...defaultConfig, ...seed.config }),
+    config: clone({ ...defaultConfig, ...(saved?.config ?? seed.config) }),
     registeredDevices: clone(saved?.devices ?? seed.registeredDevices ?? []),
     devices: clone(
       seed.availableDevices ?? [

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
+import { version } from "@tauri-apps/plugin-os";
 
 const {
   mockStore,
@@ -45,6 +46,18 @@ describe("config utils", () => {
     vi.clearAllMocks();
     mockStore.set.mockResolvedValue(undefined);
     mockRequestNotificationPermission.mockResolvedValue(true);
+  });
+
+  it.each([
+    ["10.0.19045", undefined, ["appIcon"]],
+    ["10.0.22000", undefined, ["roleLabel", "batteryIcon", "batteryPercent"]],
+    ["10.0.22631", { trayIconComponents: ["appIcon"] }, ["appIcon"]],
+  ] as const)("loads tray components on Windows %s with config %j", async (os, saved, expected) => {
+    vi.mocked(version).mockReturnValueOnce(os);
+    mockStore.get.mockResolvedValueOnce(saved);
+    // The platform defaults are computed at module load time.
+    const { loadSavedConfig } = await import("../config");
+    expect((await loadSavedConfig()).trayIconComponents).toEqual(expected);
   });
 
   it("loadSavedConfig merges defaults with stored values", async () => {

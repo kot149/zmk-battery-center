@@ -1,9 +1,10 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { platform, version } from "@tauri-apps/plugin-os";
 import App from "@/app";
 import { ThemeProvider } from "@/providers/theme-provider";
-import { defaultConfig, type Config } from "@/utils/config";
+import { defaultConfig, TrayIconComponent, type Config } from "@/utils/config";
 import type { RegisteredDevice } from "@/utils/app-helpers";
 
 const mocks = vi.hoisted(() => ({
@@ -33,10 +34,6 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => mocks.invoke(...args),
-}));
-
-vi.mock("@tauri-apps/plugin-os", () => ({
-  platform: () => "windows",
 }));
 
 vi.mock("@/utils/ble", () => ({
@@ -82,6 +79,8 @@ function renderApp() {
 
 describe("App", () => {
   beforeEach(() => {
+    vi.mocked(version).mockReset();
+    vi.mocked(platform).mockReset();
     mocks.context.config = { ...defaultConfig };
     mocks.context.setConfig.mockReset();
     mocks.context.isConfigLoaded = true;
@@ -146,6 +145,66 @@ describe("App", () => {
     await user.click(updateSwitch);
     const updateConfig = mocks.context.setConfig.mock.calls[0]?.[0] as (config: Config) => Config;
     expect(updateConfig(defaultConfig).updateCheckEnabled).toBe(true);
+  });
+
+  it("lets Windows 11 users add a battery component to a saved app-only selection", async () => {
+    const user = userEvent.setup();
+    vi.mocked(version).mockReturnValue("10.0.22000");
+    mocks.context.config = { ...defaultConfig, trayIconComponents: [TrayIconComponent.AppIcon] };
+    renderApp();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+
+    await screen.findByText("Taskbar components");
+    expect(screen.getByRole("switch", { name: "App icon" }).hasAttribute("disabled")).toBe(true);
+    await user.click(screen.getByRole("switch", { name: "Battery percentage" }));
+    const update = mocks.context.setConfig.mock.calls[0][0] as (config: Config) => Config;
+    expect(update(mocks.context.config).trayIconComponents).toEqual([
+      TrayIconComponent.AppIcon,
+      TrayIconComponent.BatteryPercent,
+    ]);
+  });
+
+  it("lets the user add taskbar components but keeps the last one selected", async () => {
+    const user = userEvent.setup();
+    vi.mocked(version).mockReturnValue("10.0.22631");
+    mocks.context.config = {
+      ...defaultConfig,
+      trayIconComponents: [TrayIconComponent.BatteryIcon],
+    };
+    renderApp();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+
+    const battery = await screen.findByRole("switch", { name: "Battery icon" });
+    expect(battery.hasAttribute("disabled")).toBe(true);
+    await user.click(screen.getByRole("switch", { name: "App icon" }));
+    const update = mocks.context.setConfig.mock.calls[0][0] as (config: Config) => Config;
+    expect(update(mocks.context.config).trayIconComponents).toEqual([
+      TrayIconComponent.BatteryIcon,
+      TrayIconComponent.AppIcon,
+    ]);
+  });
+
+  it("keeps macOS tray components editable", async () => {
+    vi.mocked(platform).mockReturnValue("macos");
+    mocks.context.config = { ...defaultConfig, trayIconComponents: [TrayIconComponent.RoleLabel] };
+    const user = userEvent.setup();
+    renderApp();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+
+    await screen.findByText("Tray icon components");
+    await user.click(screen.getByRole("switch", { name: "App icon" }));
+    const update = mocks.context.setConfig.mock.calls[0][0] as (config: Config) => Config;
+    expect(update(mocks.context.config).trayIconComponents).toContain(TrayIconComponent.AppIcon);
+  });
+
+  it("hides taskbar components on Windows 10", async () => {
+    const user = userEvent.setup();
+    vi.mocked(version).mockReturnValue("10.0.19045");
+    renderApp();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+
+    await screen.findByText("Auto start at login");
+    expect(screen.queryByRole("switch", { name: "App icon" })).toBeNull();
   });
 
   it("shows logging controls without a heading", async () => {

@@ -342,6 +342,8 @@ fn init_native_menu(app: &AppHandle) -> tauri::Result<()> {
     )?;
     let control =
         Submenu::with_id_and_items(app, "control", "Control", true, &[&refresh, &manual, &pin])?;
+    #[cfg(windows)]
+    crate::taskbar::add_focus_item(app, &control)?;
     let about = MenuItem::with_id(app, "about", "About", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let repository = MenuItem::with_id(
@@ -363,11 +365,15 @@ fn init_native_menu(app: &AppHandle) -> tauri::Result<()> {
     )?;
     let menu = Menu::with_items(app, &[&show, &control, &help, &about, &quit])?;
     if let Some(tray) = app.tray_by_id("tray_icon") {
+        #[cfg(windows)]
+        app.manage(menu.clone());
         tray.set_menu(Some(menu))?;
         tray.set_show_menu_on_left_click(false)?;
         tray.on_menu_event(|app, event| match event.id.as_ref() {
             "show" => crate::window::show_main_window(app),
             "refresh" => crate::window::refresh_main_window(app),
+            #[cfg(windows)]
+            "focus_taskbar" => crate::taskbar::focus(),
             "manual_window_positioning" => toggle_config(app, "manualWindowPositioning"),
             "pin_window" => toggle_config(app, "pinWindow"),
             "about" => crate::window::show_about_window(app),
@@ -407,6 +413,14 @@ fn init_native_menu(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn record_tray_position(app: &AppHandle, event: &TrayIconEvent) {
+    tauri_plugin_positioner::on_tray_event(app, event);
+    app.state::<crate::window::WindowState>()
+        .tray_position_known
+        .store(true, Ordering::Relaxed);
+}
+
 pub fn init_tray(app_handle: AppHandle) {
     sync_config(&app_handle, &crate::monitor::current_config(&app_handle));
     #[cfg(not(target_os = "linux"))]
@@ -440,14 +454,10 @@ pub fn init_tray(app_handle: AppHandle) {
         tray.on_tray_icon_event(|tray_handle, event| {
             let app = tray_handle.app_handle();
 
-            // Let positioner know about the event
-            tauri_plugin_positioner::on_tray_event(app, &event);
+            record_tray_position(app, &event);
 
             // Let frontend know about the event
             let _ = tauri::Emitter::emit(app, "tray_event", event.clone());
-            app.state::<crate::window::WindowState>()
-                .tray_position_known
-                .store(true, Ordering::Relaxed);
 
             // Handle click event
             match event {

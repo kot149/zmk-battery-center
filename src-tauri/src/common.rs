@@ -5,6 +5,10 @@ use tauri::Manager;
 
 #[tauri::command]
 pub async fn exit_app(app: AppHandle) {
+    #[cfg(windows)]
+    if !crate::taskbar::begin_exit(&app) {
+        return;
+    }
     log::debug!("event=exit_request step=hide_tray_icon");
     if let Some(tray) = app.tray_by_id("tray_icon")
         && let Err(e) = tray.set_visible(false)

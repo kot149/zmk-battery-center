@@ -293,6 +293,14 @@ struct MonitorService {
 
 static SERVICE: OnceLock<MonitorService> = OnceLock::new();
 
+fn default_tray_components() -> Value {
+    #[cfg(windows)]
+    if !crate::taskbar::supported() {
+        return json!(["appIcon"]);
+    }
+    json!(["roleLabel", "batteryIcon", "batteryPercent"])
+}
+
 fn default_config() -> Value {
     json!({
         "theme": "dark",
@@ -318,7 +326,7 @@ fn default_config() -> Value {
         "chartRangeMs": 0,
         "chartSmoothingWindowSize": 30 * 60 * 1000_i64,
         "chartCustomRange": Value::Null,
-        "trayIconComponents": ["roleLabel", "batteryIcon", "batteryPercent"]
+        "trayIconComponents": default_tray_components()
     })
 }
 
@@ -361,6 +369,32 @@ fn normalize_config(raw: Option<Value>) -> Value {
     let mut result = object_or_empty(Some(&defaults));
     for (key, value) in raw_object {
         result.insert(key, value);
+    }
+    result.remove("taskbarBattery");
+    let components = result.get_mut("trayIconComponents").unwrap();
+    let mut seen = 0u8;
+    if let Some(values) = components.as_array_mut() {
+        let count = values.len();
+        values.retain(|value| {
+            if !value.is_string() {
+                return false;
+            }
+            let Ok(component) = crate::tray_battery_payload::TrayIconComponent::deserialize(value)
+            else {
+                return false;
+            };
+            let bit = 1 << component as u8;
+            let unique = seen & bit == 0;
+            seen |= bit;
+            unique
+        });
+        if !values.is_empty() && count != values.len() {
+            log::warn!("event=invalid_tray_components action=remove_invalid");
+        }
+    }
+    if seen == 0 {
+        log::warn!("event=invalid_tray_components action=use_default");
+        *components = default_tray_components();
     }
     if crate::diagnostics::config_level(&Value::Object(result.clone())).is_err() {
         log::warn!("event=invalid_log_level action=use_default");
@@ -2440,6 +2474,33 @@ mod tests {
             observed_at_unix_ms: Some(1),
             last_read_succeeded: level.is_some(),
         }
+    }
+
+    #[test]
+    fn normalize_config_keeps_a_nonempty_unique_tray_selection() {
+        let normalize = |items: Value| {
+            normalize_config(Some(json!({"trayIconComponents": items})))["trayIconComponents"]
+                .clone()
+        };
+        for invalid in [
+            Value::Null,
+            json!("appIcon"),
+            json!([]),
+            json!(["unknown"]),
+            json!([{"appIcon": null}]),
+        ] {
+            assert_eq!(normalize(invalid), default_tray_components());
+        }
+        assert_eq!(
+            normalize(json!([
+                "batteryPercent",
+                null,
+                "bad",
+                "batteryPercent",
+                "appIcon"
+            ])),
+            json!(["batteryPercent", "appIcon"])
+        );
     }
 
     #[test]
