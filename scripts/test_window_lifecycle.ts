@@ -324,8 +324,8 @@ async function main() {
         return { width: widget[2] - widget[0], dpi };
       };
       const { width: initialWidth, dpi } = await widgetWidth();
-      // Removing a column and adding it back only requires space already measured.
-      const narrowWidth = Math.min(initialWidth, Math.ceil((64 * dpi) / 96));
+      // The role label and "--" share padding when the battery icon is hidden.
+      const narrowWidth = Math.min(initialWidth, Math.ceil(((12 + 22 + 10) * dpi) / 96));
       for (const checked of [false, true]) {
         await battery.click();
         await waitFor(

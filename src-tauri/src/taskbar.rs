@@ -371,8 +371,7 @@ fn update_payload(current: &mut TrayBatteryPayload, next: TrayBatteryPayload) ->
     if *current == next {
         return None;
     }
-    let resize = current.components != next.components
-        && Layout::new(current).width() != Layout::new(&next).width();
+    let resize = Layout::new(current).width() != Layout::new(&next).width();
     *current = next;
     Some(if resize {
         Update::Resize
@@ -801,8 +800,7 @@ fn apply_alpha(pixels: &mut [u32], light: bool, disconnected: bool) {
     }
 }
 
-// Column widths include spacing, in logical pixels. Reserve three digits to
-// avoid moving the widget when a battery crosses 10% or 100%.
+// Column widths include spacing, in logical pixels.
 struct Layout {
     app: i32,
     label: i32,
@@ -820,16 +818,36 @@ impl Layout {
                 0
             }
         };
+        let max_level = if payload.row_count > 1 {
+            payload.central_percent.max(payload.peripheral_percent)
+        } else {
+            payload.central_percent
+        };
+        // Segoe UI at 13px uses about 7px per digit. "--" fits the smallest column.
+        let percent = match max_level.unwrap_or(0) {
+            0..=9 => 22,
+            10..=99 => 29,
+            100.. => 36,
+        };
         Self {
             app: width(AppIcon, 26),
             label: width(RoleLabel, 16),
             battery: width(BatteryIcon, 24),
-            percent: width(BatteryPercent, 38),
+            percent: width(BatteryPercent, percent),
+        }
+    }
+
+    fn label_advance(&self) -> i32 {
+        // Adjacent text columns share padding without narrowing either glyph's drawing area.
+        if self.label > 0 && self.battery == 0 && self.percent > 0 {
+            self.label - 4
+        } else {
+            self.label
         }
     }
 
     fn width(&self) -> i32 {
-        self.app + self.label + self.battery + self.percent + 10
+        self.app + self.label_advance() + self.battery + self.percent + 10
     }
 }
 
@@ -929,9 +947,10 @@ fn draw(dc: HDC, mut bounds: RECT, dpi: i32, payload: &TrayBatteryPayload) -> bo
                     y,
                     px(layout.label),
                     size,
+                    DT_CENTER,
                     label.unwrap_or_default(),
                 );
-                left += px(layout.label);
+                left += px(layout.label_advance());
             }
             if layout.battery > 0 {
                 draw_battery(dc, HBRUSH(brush.0), left + px(1), y, px(22), px(10), level);
@@ -948,6 +967,7 @@ fn draw(dc: HDC, mut bounds: RECT, dpi: i32, payload: &TrayBatteryPayload) -> bo
                     y + if stacked && split { px(16) } else { 0 },
                     px(layout.percent),
                     size,
+                    DT_RIGHT,
                     percent.as_deref().unwrap_or("--"),
                 );
             }
@@ -958,7 +978,7 @@ fn draw(dc: HDC, mut bounds: RECT, dpi: i32, payload: &TrayBatteryPayload) -> bo
     true
 }
 
-fn draw_text(dc: HDC, x: i32, y: i32, width: i32, size: i32, text: &str) {
+fn draw_text(dc: HDC, x: i32, y: i32, width: i32, size: i32, align: DRAW_TEXT_FORMAT, text: &str) {
     let mut buf = [0; 8];
     let mut len = 0;
     for (dest, unit) in buf.iter_mut().zip(text.encode_utf16()) {
@@ -976,7 +996,7 @@ fn draw_text(dc: HDC, x: i32, y: i32, width: i32, size: i32, text: &str) {
             dc,
             &mut buf[..len],
             &mut rect,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
     }
 }
@@ -1164,15 +1184,54 @@ mod tests {
     }
 
     #[test]
-    fn percent_only_repaints_the_value_and_accessible_name() {
+    fn percentages_share_the_right_edge_and_fit_the_widest_visible_value() {
+        let mut data = payload(vec![TrayIconComponent::BatteryPercent]);
+        data.peripheral_percent = Some(9);
+        let single = Layout::new(&data).width();
+        data.peripheral_percent = Some(10);
+        let double = Layout::new(&data).width();
+        data.central_percent = Some(99);
+        assert_eq!(Layout::new(&data).width(), double);
+        data.central_percent = Some(100);
+        let triple = Layout::new(&data).width();
+        assert!(single < double && double < triple);
+
+        data.peripheral_percent = Some(8);
+        let pixels = percent_pixels(&data);
+        let right_edge = |row: &[COLORREF]| {
+            row.as_chunks::<48>()
+                .0
+                .iter()
+                .filter_map(|line| line.iter().rposition(|pixel| *pixel != COLORREF(0)))
+                .max()
+                .unwrap()
+        };
+        let (top, bottom) = pixels.split_at(48 * 24);
+        assert_eq!(right_edge(top), right_edge(bottom));
+
+        data.central_percent = Some(8);
+        data.peripheral_percent = Some(100);
+        data.row_count = 1;
+        assert_eq!(Layout::new(&data).width(), single);
+    }
+
+    #[test]
+    fn percent_changes_resize_only_when_the_column_width_changes() {
         let mut data = payload(vec![TrayIconComponent::BatteryPercent]);
         data.row_count = 1;
         let mut pixels = percent_pixels(&data);
         assert!(pixels.contains(&COLORREF(0xffffff)));
-        for percent in [100, 37, 36] {
+        for (percent, expected) in [
+            (9, Update::Repaint),
+            (10, Update::Resize),
+            (99, Update::Repaint),
+            (100, Update::Resize),
+            (37, Update::Resize),
+            (8, Update::Resize),
+        ] {
             let mut next = data.clone();
             next.central_percent = Some(percent);
-            assert_eq!(update_payload(&mut data, next), Some(Update::Repaint));
+            assert_eq!(update_payload(&mut data, next), Some(expected));
             assert!(battery_text(&data).ends_with(&format!("L {percent}%")));
             let updated = percent_pixels(&data);
             assert!(updated.contains(&COLORREF(0xffffff)));
