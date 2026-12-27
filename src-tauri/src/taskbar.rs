@@ -786,7 +786,7 @@ fn paint_layer(hwnd: HWND, bounds: RECT) -> windows::core::Result<bool> {
 fn apply_alpha(pixels: &mut [u32], light: bool, disconnected: bool) {
     // White-on-black GDI coverage becomes premultiplied alpha. Keep the icon's own alpha.
     let opacity = match (disconnected, light) {
-        (false, _) => 217,
+        (false, _) => 255,
         (true, false) => 128,
         (true, true) => 140, // Keep dark text legible on a light taskbar.
     };
@@ -823,7 +823,7 @@ impl Layout {
         } else {
             payload.central_percent
         };
-        // Segoe UI at 13px uses about 7px per digit. "--" fits the smallest column.
+        // Allow 7px per digit. "--" fits the smallest column.
         let percent = match max_level.unwrap_or(0) {
             0..=9 => 22,
             10..=99 => 29,
@@ -859,20 +859,22 @@ fn draw(dc: HDC, mut bounds: RECT, dpi: i32, payload: &TrayBatteryPayload) -> bo
             .min(bounds.right as f64 / width as f64)
             .min(bounds.bottom as f64 / height as f64)
     };
-    let horizontal_height = (18 * rows + 4).max(if layout.app > 0 { 26 } else { 0 });
+    // Match the taskbar clock's 12 DIP text and 16 DIP line spacing.
+    let line_height = 16;
+    let horizontal_height = (line_height * rows + 4).max(if layout.app > 0 { 26 } else { 0 });
     let horizontal = fit(layout.width(), horizontal_height);
     let split = layout.percent > 0 && layout.label + layout.battery > 0;
-    let stacked_row = if split { 34 } else { 18 };
+    let stacked_row = if split { 2 * line_height } else { line_height };
     let stacked_height = layout.app + stacked_row * rows + 4;
     let vertical = fit(48, stacked_height);
     let stacked = vertical > horizontal;
     let (scale, height, header, row_height) = if stacked {
         (vertical, stacked_height, layout.app, stacked_row)
     } else {
-        (horizontal, horizontal_height, 0, 18)
+        (horizontal, horizontal_height, 0, line_height)
     };
     let px = |value: i32| (value as f64 * scale).round() as i32;
-    let size = px(13);
+    let size = px(12);
     let height = px(height);
     unsafe {
         if size < 6 {
@@ -908,22 +910,23 @@ fn draw(dc: HDC, mut bounds: RECT, dpi: i32, payload: &TrayBatteryPayload) -> bo
         let brush = GetStockObject(WHITE_BRUSH);
         SetTextColor(dc, COLORREF(0xffffff));
         SetBkMode(dc, TRANSPARENT);
-        let font = CreateFontW(
-            -size,
-            0,
-            0,
-            0,
-            FW_NORMAL.0 as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            ANTIALIASED_QUALITY,
-            0,
-            w!("Segoe UI"),
-        );
+        let mut metrics = NONCLIENTMETRICSW {
+            cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
+            ..Default::default()
+        };
+        if let Err(error) = SystemParametersInfoW(
+            SPI_GETNONCLIENTMETRICS,
+            metrics.cbSize,
+            Some((&raw mut metrics).cast()),
+            Default::default(),
+        ) {
+            log::warn!("event=taskbar_font_failed error={error}");
+            return false;
+        }
+        let mut status_font = metrics.lfStatusFont;
+        status_font.lfHeight = -size;
+        status_font.lfQuality = ANTIALIASED_QUALITY;
+        let font = CreateFontIndirectW(&status_font);
         let old_font = SelectObject(dc, font.into());
         let parts = [
             (payload.central_label.as_deref(), payload.central_percent),
@@ -934,7 +937,7 @@ fn draw(dc: HDC, mut bounds: RECT, dpi: i32, payload: &TrayBatteryPayload) -> bo
         ];
         let top = bounds.top + (height + px(header) - px(rows * row_height)) / 2;
         for (i, (label, level)) in parts.into_iter().take(rows as usize).enumerate() {
-            let y = top + px(i as i32 * row_height + 9);
+            let y = top + px(i as i32 * row_height + line_height / 2);
             let mut left = if stacked {
                 (bounds.right - px(layout.label + layout.battery)) / 2
             } else {
@@ -964,7 +967,7 @@ fn draw(dc: HDC, mut bounds: RECT, dpi: i32, payload: &TrayBatteryPayload) -> bo
                 draw_text(
                     dc,
                     left,
-                    y + if stacked && split { px(16) } else { 0 },
+                    y + if stacked && split { px(line_height) } else { 0 },
                     px(layout.percent),
                     size,
                     DT_RIGHT,
@@ -1154,8 +1157,8 @@ mod tests {
         let mut light = pixels;
         apply_alpha(&mut pixels, false, false);
         apply_alpha(&mut light, true, false);
-        assert_eq!(pixels, [0x01000000, 0x6c6c6c6c, 0xd9d9d9d9, 0xff1270ae]);
-        assert_eq!(light, [0x01000000, 0x6c000000, 0xd9000000, 0xff1270ae]);
+        assert_eq!(pixels, [0x01000000, 0x80808080, 0xffffffff, 0xff1270ae]);
+        assert_eq!(light, [0x01000000, 0x80000000, 0xff000000, 0xff1270ae]);
         for (light, glyph) in [(false, 0x80808080), (true, 0x8c000000)] {
             let mut offline = [0, 0x00ffffff, 0xff1270ae];
             apply_alpha(&mut offline, light, true);
