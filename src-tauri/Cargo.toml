@@ -85,6 +85,7 @@ webview2-com = "0.39.1"
 windows-core = "~0.101"
 # WebView2 exposes COM interfaces from windows-core 0.62.
 webview2-windows-core = { package = "windows-core", version = "~0.62" }
+windows-registry = "~0.101"
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "~0.101"

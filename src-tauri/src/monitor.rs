@@ -10,6 +10,9 @@ use tauri::{AppHandle, Emitter};
 use tauri_plugin_autostart::ManagerExt as AutoStartManagerExt;
 use tokio::sync::{Notify, mpsc, oneshot};
 
+#[cfg(windows)]
+mod windows_autostart;
+
 const CONFIG_FILENAME: &str = "config.json";
 const CONFIG_KEY: &str = "config";
 const DISMISSED_VERSIONS_KEY: &str = "dismissedVersions";
@@ -1067,6 +1070,13 @@ pub fn initialize(app: &AppHandle) -> Result<(), String> {
     let devices = normalize_devices(stored_devices.clone());
     crate::diagnostics::update_identities(&devices);
     crate::diagnostics::apply_config(app, &config);
+    #[cfg(windows)]
+    if !cfg!(debug_assertions)
+        && config_bool(&config, "autoStart", false)
+        && let Err(error) = windows_autostart::restore_missing_entry(&app.package_info().name)
+    {
+        log::warn!("event=autostart_restore_failed error={error}");
+    }
     let snapshot = MonitorSnapshot {
         revision: 1,
         config,
