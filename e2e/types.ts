@@ -13,6 +13,7 @@ export type MockRegisteredDevice = {
   name: string;
   batteryInfos: MockBatteryInfo[];
   isDisconnected: boolean;
+  isCollapsed?: boolean;
 };
 
 export type MockHistoryRecord = {
@@ -23,6 +24,7 @@ export type MockHistoryRecord = {
 
 export type MockSeed = {
   platform?: string;
+  persist?: boolean;
   config?: Record<string, unknown>;
   availableDevices?: MockDevice[];
   batteryById?: Record<string, MockBatteryInfo[]>;

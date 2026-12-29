@@ -15,7 +15,7 @@
   function ensureStore(path) {
     const rid = state.nextRid++;
     state.ridToPath.set(rid, path);
-    if (!window.localStorage.getItem(build.localStorageKey(path))) writeStoreData(path, {});
+    if (!build.hasStore(path)) writeStoreData(path, {});
     return rid;
   }
 

@@ -6,6 +6,7 @@
 
   const STORAGE_PREFIX = "__e2e_tauri_store__";
   const MONITOR_STATE_KEY = "__e2e_monitor_state__";
+  const memoryStores = seed.persist === false ? new Map() : null;
 
   function clone(value) {
     return structuredClone(value);
@@ -16,6 +17,7 @@
   }
 
   function readStoreData(path) {
+    if (memoryStores) return memoryStores.get(path) ?? {};
     const raw = window.localStorage.getItem(localStorageKey(path));
     if (!raw) return {};
     try {
@@ -26,7 +28,8 @@
   }
 
   function writeStoreData(path, data) {
-    window.localStorage.setItem(localStorageKey(path), JSON.stringify(data));
+    if (memoryStores) memoryStores.set(path, data);
+    else window.localStorage.setItem(localStorageKey(path), JSON.stringify(data));
   }
 
   function readSavedMonitorState() {
@@ -72,7 +75,7 @@
     exe_extension: "exe",
   };
 
-  const saved = readSavedMonitorState();
+  const saved = memoryStores ? null : readSavedMonitorState();
   const defaultConfig = {
     theme: "dark",
     fetchInterval: 60_000,
@@ -130,6 +133,7 @@
   }
 
   function writeSnapshotToStorage() {
+    if (memoryStores) return;
     window.localStorage.setItem(
       MONITOR_STATE_KEY,
       JSON.stringify({
@@ -149,7 +153,10 @@
     clone,
     readStoreData,
     writeStoreData,
-    localStorageKey,
+    hasStore: (path) =>
+      memoryStores
+        ? memoryStores.has(path)
+        : window.localStorage.getItem(localStorageKey(path)) !== null,
     historyKey,
     writeSnapshotToStorage,
   };

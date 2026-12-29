@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const host = process.env.TAURI_DEV_HOST;
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   staged: {
     "!(*.rs)": "vp fmt",
     "*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}": "vp lint",
@@ -105,6 +105,7 @@ export default defineConfig({
     ],
   },
   root: path.resolve(dirname, "src"),
+  cacheDir: mode === "ui-preview" ? path.resolve(dirname, "node_modules/.vite-preview") : undefined,
   plugins: [react(), tailwindcss()],
 
   test: {
@@ -152,4 +153,4 @@ export default defineConfig({
       ignored: ["**/src-tauri/**"],
     },
   },
-});
+}));
