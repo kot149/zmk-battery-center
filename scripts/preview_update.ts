@@ -3,10 +3,6 @@ import { resolve, sep } from "node:path";
 
 const root = resolve(import.meta.dir, "..");
 const dist = resolve(root, "dist");
-const release = {
-  version: "0.13.0",
-  releaseUrl: "https://github.com/kot149/zmk-battery-center/releases/tag/v0.13.0",
-};
 const seed = {
   platform: "windows",
   registeredDevices: [
@@ -48,19 +44,7 @@ const mockInvoke = readFileSync(
   resolve(root, "e2e/support/tauri-mock/02-internals-and-invoke.js"),
   "utf8",
 );
-const updateInvoke = `
-  const previewRelease = ${JSON.stringify(release)};
-  const invoke = window.__TAURI_INTERNALS__.invoke;
-  window.__TAURI_INTERNALS__.invoke = (command, args = {}) => {
-    if (command === "check_for_update") {
-      return invoke(command, args).then(() => previewRelease);
-    }
-    if (command === "plugin:opener|open_url") {
-      window.open(args.url, "_blank", "noopener,noreferrer");
-    }
-    return invoke(command, args);
-  };
-`;
+const updateInvoke = readFileSync(resolve(root, "src/preview/update.js"), "utf8");
 
 const index = readFileSync(resolve(dist, "index.html"), "utf8");
 const scripts = [

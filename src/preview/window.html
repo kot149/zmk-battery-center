@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>App preview</title>
+  </head>
+  <body>
+    <div id="root" style="width: max-content"></div>
+    <script type="module">
+      import "./seed.ts";
+      import "../../e2e/support/tauri-mock/01-env-and-state.js";
+      import "../../e2e/support/tauri-mock/02-internals-and-invoke.js";
+      import "./update.js";
+      import "../main.tsx";
+      import { updateMonitorConfig } from "../utils/monitor";
+
+      window.addEventListener("preview-theme", (event) => {
+        void updateMonitorConfig({ theme: event.detail });
+      });
+
+      const frame = window.frameElement;
+      if (frame) {
+        new ResizeObserver(([{ contentRect }]) => {
+          frame.width = Math.ceil(contentRect.width);
+          frame.height = Math.ceil(contentRect.height);
+        }).observe(document.getElementById("root"));
+      }
+    </script>
+  </body>
+</html>

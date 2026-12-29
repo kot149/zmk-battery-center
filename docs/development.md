@@ -21,6 +21,16 @@ bun run dev
 
 `bun run dev` starts the Tauri application with the frontend development server. The equivalent direct command is `bun tauri dev`.
 
+### UI preview
+
+```sh
+bun run preview:ui
+```
+
+This opens [the live preview](http://127.0.0.1:1422/preview/) in your browser. No Rust build, Tauri runtime, or keyboard is required. The gallery shows first launch, the main screen, an available update, Settings, and battery history side by side. Each preview runs independently.
+
+Use **Theme** to switch all previews between light and dark without losing your changes. **Reset** restores the initial screens and keeps the selected theme.
+
 ### Development data
 
 Debug builds store settings, registered devices, battery history, and logs under `.dev-data/` at the project root. Logs are in `.dev-data/logs/`. Release builds use the operating system's application data and log directories instead.
