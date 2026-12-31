@@ -19,13 +19,19 @@ import {
   SelectValue,
 } from "@/components/shadcn/select";
 import { Switch } from "@/components/shadcn/switch";
-import { XMarkIcon, MoonIcon, SunIcon } from "@heroicons/react/24/outline";
+import {
+  ArrowTopRightOnSquareIcon,
+  FolderOpenIcon,
+  XMarkIcon,
+  MoonIcon,
+  SunIcon,
+} from "@heroicons/react/24/outline";
 import { useConfigContext } from "@/providers/config-provider";
 import TopRightButtons from "./top-right-buttons";
 import { platform, version } from "@tauri-apps/plugin-os";
 
 import { cn } from "@/utils/cn";
-import { getLogLevelState, setLogLevel } from "@/utils/diagnostics";
+import { getLogLevelState, openSnapshotFolder, setLogLevel } from "@/utils/diagnostics";
 import type { LogLevel } from "@/utils/log";
 
 function LoggingSettings() {
@@ -197,6 +203,7 @@ const trayIconComponentOptions = [
 const Settings: React.FC<SettingsScreenProps> = ({ onExit }) => {
   const { setTheme, theme } = useTheme();
   const { config, setConfig } = useConfigContext();
+  const [folderError, setFolderError] = React.useState(false);
   const os = platform();
   const isMac = os === "macos";
   const isWindows11 = os === "windows" && isWindows11OrLater(version());
@@ -547,14 +554,57 @@ const Settings: React.FC<SettingsScreenProps> = ({ onExit }) => {
           {/* External battery snapshot */}
           <SettingsGroup>
             <div className="flex items-center justify-between gap-3">
-              <span className="shrink-0">External battery snapshot</span>
+              <label htmlFor="external-battery-snapshot">External battery snapshot</label>
               <Switch
+                id="external-battery-snapshot"
+                aria-describedby="external-battery-snapshot-description"
                 checked={config.externalBatterySnapshot}
-                onCheckedChange={(checked) =>
-                  setConfig((c) => ({ ...c, externalBatterySnapshot: checked }))
-                }
+                onCheckedChange={(checked) => {
+                  setFolderError(false);
+                  setConfig((c) => ({ ...c, externalBatterySnapshot: checked }));
+                }}
               />
             </div>
+            <p className="mt-1 text-sm">
+              <span id="external-battery-snapshot-description" className="text-muted-foreground">
+                Saves the latest battery levels to a local JSON file for other apps to read.
+              </span>{" "}
+              <span className="inline-flex items-center gap-2 whitespace-nowrap">
+                <a
+                  href="https://github.com/kot149/zmk-battery-center/blob/HEAD/docs/external_integration.md"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Open documentation on GitHub"
+                  className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-primary"
+                >
+                  Docs
+                  <ArrowTopRightOnSquareIcon className="size-4" />
+                </a>
+                <button
+                  type="button"
+                  aria-label="Show in folder"
+                  title={
+                    config.externalBatterySnapshot
+                      ? "Show in folder"
+                      : "Enable snapshots to show the file in its folder"
+                  }
+                  className="inline-flex items-center gap-1 underline underline-offset-2 enabled:cursor-pointer enabled:hover:text-primary disabled:opacity-50"
+                  disabled={!config.externalBatterySnapshot}
+                  onClick={() => {
+                    setFolderError(false);
+                    void openSnapshotFolder().catch(() => setFolderError(true));
+                  }}
+                >
+                  Folder
+                  <FolderOpenIcon className="size-4" />
+                </button>
+              </span>
+            </p>
+            {folderError && (
+              <p role="alert" className="mt-2 text-sm text-destructive">
+                Could not open the snapshot folder.
+              </p>
+            )}
           </SettingsGroup>
           <LoggingSettings />
         </div>

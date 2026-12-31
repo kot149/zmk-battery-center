@@ -16,6 +16,8 @@ export function applyLogLevel(state: LogLevelState) {
   setFrontendLogLevel(state.level);
 }
 
+export const openSnapshotFolder = () => invoke<void>("open_app_folder", { folder: "snapshot" });
+
 export const getLogLevelState = async () => invoke<LogLevelState>("get_log_level_state");
 export async function setLogLevel(level: LogLevel) {
   const state = await invoke<LogLevelState>("set_log_level", { level });

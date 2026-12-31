@@ -9,7 +9,7 @@ use tauri::{AppHandle, Manager, State};
 use tokio::sync::Mutex;
 
 const EXTERNAL_DIR_NAME: &str = "external";
-const BATTERY_STATE_FILENAME: &str = "battery-state-v1.json";
+pub(crate) const BATTERY_STATE_FILENAME: &str = "battery-state-v1.json";
 
 #[cfg(debug_assertions)]
 const DATA_DIR_ENV: &str = "ZMK_BATTERY_CENTER_DATA_DIR";

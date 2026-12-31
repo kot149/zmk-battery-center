@@ -304,6 +304,7 @@ pub async fn set_log_level(app: AppHandle, level: LogLevel) -> Result<LogLevelSt
 pub enum AppFolder {
     Logs,
     Data,
+    Snapshot,
 }
 
 #[tauri::command]
@@ -311,6 +312,14 @@ pub fn open_app_folder(app: AppHandle, folder: AppFolder) -> Result<(), String> 
     let path = match folder {
         AppFolder::Logs => app.state::<Diagnostics>().log_dir.clone(),
         AppFolder::Data => crate::storage::resolve_store_dir_path(&app)?,
+        AppFolder::Snapshot => {
+            let path = crate::external_integration::resolve_external_dir(&app)?
+                .join(crate::external_integration::BATTERY_STATE_FILENAME);
+            return app
+                .opener()
+                .reveal_item_in_dir(path)
+                .map_err(|e| e.to_string());
+        }
     };
     fs::create_dir_all(&path).map_err(|e| e.to_string())?;
     // Reveal a child to enter the directory even when Finder treats its `.app` name as a bundle.
