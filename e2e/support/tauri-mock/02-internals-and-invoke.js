@@ -364,7 +364,6 @@
         cmd === "plugin:autostart|enable" ||
         cmd === "plugin:autostart|disable" ||
         cmd === "plugin:log|log" ||
-        cmd === "plugin:positioner|move_window" ||
         cmd === "plugin:window|set_size" ||
         cmd === "plugin:window|show" ||
         cmd === "plugin:window|hide" ||

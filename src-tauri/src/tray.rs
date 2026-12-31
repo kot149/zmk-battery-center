@@ -413,14 +413,6 @@ fn init_native_menu(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn record_tray_position(app: &AppHandle, event: &TrayIconEvent) {
-    tauri_plugin_positioner::on_tray_event(app, event);
-    app.state::<crate::window::WindowState>()
-        .tray_position_known
-        .store(true, Ordering::Relaxed);
-}
-
 pub fn init_tray(app_handle: AppHandle) {
     sync_config(&app_handle, &crate::monitor::current_config(&app_handle));
     #[cfg(not(target_os = "linux"))]
@@ -447,10 +439,17 @@ pub fn init_tray(app_handle: AppHandle) {
         tray.on_tray_icon_event(|tray_handle, event| {
             let app = tray_handle.app_handle();
 
-            record_tray_position(app, &event);
-
-            // Let frontend know about the event
-            let _ = tauri::Emitter::emit(app, "tray_event", event.clone());
+            if let TrayIconEvent::Click { rect, .. }
+            | TrayIconEvent::Enter { rect, .. }
+            | TrayIconEvent::Move { rect, .. } = &event
+            {
+                // Leave can report an empty rect after the Windows overflow menu closes.
+                let state = app.state::<crate::window::WindowState>();
+                *state.tray_rect.lock().unwrap() = Some(tauri::PhysicalRect {
+                    position: rect.position.to_physical(1.0),
+                    size: rect.size.to_physical(1.0),
+                });
+            }
 
             // Handle click event
             match event {

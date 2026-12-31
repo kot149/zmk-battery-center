@@ -49,7 +49,6 @@ pub fn run() {
             window::show_main_window(app);
         }))
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_positioner::init())
         .manage(external_integration::ExternalIntegrationState::default())
         .invoke_handler(tauri::generate_handler![
             diagnostics::get_log_level_state,
