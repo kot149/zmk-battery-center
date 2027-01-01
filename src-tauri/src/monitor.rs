@@ -2,13 +2,16 @@ use crate::{ble, history, storage};
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_autostart::ManagerExt as AutoStartManagerExt;
 use tokio::sync::{Notify, mpsc, oneshot};
+
+#[cfg(windows)]
+mod windows_autostart;
 
 const CONFIG_FILENAME: &str = "config.json";
 const CONFIG_KEY: &str = "config";
@@ -44,8 +47,28 @@ pub struct MonitorDevice {
     pub connection_observed_at_unix_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub battery_part_labels: Option<HashMap<String, String>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub hidden_battery_parts: BTreeSet<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+impl MonitorDevice {
+    pub fn is_part_hidden(&self, info: &MonitorBatteryInfo) -> bool {
+        self.hidden_battery_parts.contains(info.id())
+    }
+
+    fn set_part_hidden(&mut self, part: String, hidden: bool) -> Result<(), String> {
+        if hidden {
+            if !self.battery_infos.iter().any(|info| info.id() == part) {
+                return Err("Battery not found on this device".into());
+            }
+            self.hidden_battery_parts.insert(part);
+        } else {
+            self.hidden_battery_parts.remove(&part);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -53,8 +76,18 @@ pub struct MonitorDevice {
 pub struct MonitorBatteryInfo {
     pub battery_level: Option<u8>,
     pub user_description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_id: Option<String>,
     pub observed_at_unix_ms: Option<u64>,
     pub last_read_succeeded: bool,
+}
+
+impl MonitorBatteryInfo {
+    fn id(&self) -> &str {
+        self.part_id
+            .as_deref()
+            .unwrap_or_else(|| default_part_name(self.user_description.as_deref()))
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -110,6 +143,12 @@ enum Request {
         id: String,
         source_description: Option<String>,
         label: Option<String>,
+        reply: oneshot::Sender<Result<MonitorSnapshot, String>>,
+    },
+    SetPartHidden {
+        id: String,
+        part: String,
+        hidden: bool,
         reply: oneshot::Sender<Result<MonitorSnapshot, String>>,
     },
     SetDeviceCollapsed {
@@ -543,31 +582,34 @@ fn valid_timestamp(value: Option<&Value>) -> Option<u64> {
 }
 
 fn normalize_battery_infos(value: Option<&Value>) -> Vec<MonitorBatteryInfo> {
-    value
-        .and_then(Value::as_array)
-        .map(|infos| {
-            infos
-                .iter()
-                .filter_map(|raw| {
-                    let object = raw.as_object()?;
-                    let user_description = object
-                        .get("user_description")
-                        .or_else(|| object.get("user_descriptor"))
-                        .and_then(|value| match value {
-                            Value::String(value) => Some(value.clone()),
-                            Value::Null => None,
-                            _ => None,
-                        });
-                    Some(MonitorBatteryInfo {
-                        battery_level: valid_level(object.get("battery_level")),
-                        user_description,
-                        observed_at_unix_ms: valid_timestamp(object.get("observed_at_unix_ms")),
-                        last_read_succeeded: false,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    let Some(infos) = value.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut result: Vec<MonitorBatteryInfo> = Vec::with_capacity(infos.len());
+    for object in infos.iter().filter_map(Value::as_object) {
+        let description = object
+            .get("user_description")
+            .or_else(|| object.get("user_descriptor"))
+            .and_then(Value::as_str);
+        let part_id = object
+            .get("part_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| {
+                ble::disambiguated_part_id(
+                    description,
+                    result.iter().map(|info| info.user_description.as_deref()),
+                )
+            });
+        result.push(MonitorBatteryInfo {
+            battery_level: valid_level(object.get("battery_level")),
+            user_description: description.map(str::to_owned),
+            part_id,
+            observed_at_unix_ms: valid_timestamp(object.get("observed_at_unix_ms")),
+            last_read_succeeded: false,
+        });
+    }
+    result
 }
 
 fn known_device_key(key: &str) -> bool {
@@ -581,7 +623,40 @@ fn known_device_key(key: &str) -> bool {
             | "connectionStatusKnown"
             | "connectionObservedAtUnixMs"
             | "batteryPartLabels"
+            | "hiddenBatteryParts"
+            | "trayBatteryParts"
     )
+}
+
+fn hidden_parts(object: &Map<String, Value>, infos: &[MonitorBatteryInfo]) -> BTreeSet<String> {
+    if let Some(parts) = object.get("hiddenBatteryParts") {
+        let Some(parts) = parts.as_array() else {
+            log::warn!("event=invalid_hidden_battery_parts");
+            return BTreeSet::new();
+        };
+        return parts
+            .iter()
+            .filter_map(|part| {
+                let value = part.as_str();
+                if value.is_none() {
+                    log::warn!("event=invalid_hidden_battery_part");
+                }
+                value.map(str::to_owned)
+            })
+            .collect();
+    }
+    let Some(selected) = object
+        .get("trayBatteryParts")
+        .and_then(|value| Vec::<&str>::deserialize(value).ok())
+        .filter(|parts| parts.len() <= 2 && (parts.len() < 2 || parts[0] != parts[1]))
+    else {
+        return BTreeSet::new();
+    };
+    infos
+        .iter()
+        .filter(|info| !selected.contains(&default_part_name(info.user_description.as_deref())))
+        .map(|info| info.id().to_owned())
+        .collect()
 }
 
 pub fn normalize_devices(raw: Option<Value>) -> Vec<MonitorDevice> {
@@ -624,11 +699,13 @@ pub fn normalize_devices(raw: Option<Value>) -> Vec<MonitorDevice> {
                 .into_iter()
                 .filter(|(key, _)| !known_device_key(key))
                 .collect();
+            let battery_infos = normalize_battery_infos(object.get("batteryInfos"));
             MonitorDevice {
                 id,
                 name,
                 display_name,
-                battery_infos: normalize_battery_infos(object.get("batteryInfos")),
+                hidden_battery_parts: hidden_parts(&object, &battery_infos),
+                battery_infos,
                 is_disconnected: true,
                 is_collapsed: object
                     .get("isCollapsed")
@@ -653,25 +730,17 @@ fn unix_now_ms() -> u64 {
 fn annotate_infos(infos: &[ble::BatteryInfo], observed_at: u64) -> Vec<MonitorBatteryInfo> {
     infos
         .iter()
-        .map(|info| match info.battery_level {
-            Some(level) if level <= 100 => MonitorBatteryInfo {
-                battery_level: Some(level),
+        .map(|info| {
+            let battery_level = info.battery_level.filter(|level| *level <= 100);
+            MonitorBatteryInfo {
+                battery_level,
                 user_description: info.user_description.clone(),
-                observed_at_unix_ms: Some(observed_at),
-                last_read_succeeded: true,
-            },
-            _ => MonitorBatteryInfo {
-                battery_level: None,
-                user_description: info.user_description.clone(),
-                observed_at_unix_ms: None,
-                last_read_succeeded: false,
-            },
+                part_id: info.part_id.clone(),
+                observed_at_unix_ms: battery_level.map(|_| observed_at),
+                last_read_succeeded: battery_level.is_some(),
+            }
         })
         .collect()
-}
-
-fn part_key(description: Option<&str>) -> Option<&str> {
-    description
 }
 
 fn merge_infos(
@@ -683,17 +752,13 @@ fn merge_infos(
             if info.battery_level.is_some() {
                 return info.clone();
             }
-            let old = previous.iter().find(|old| {
-                part_key(old.user_description.as_deref())
-                    == part_key(info.user_description.as_deref())
-            });
-            old.map(|old| MonitorBatteryInfo {
-                battery_level: old.battery_level,
-                user_description: info.user_description.clone(),
-                observed_at_unix_ms: old.observed_at_unix_ms,
-                last_read_succeeded: false,
-            })
-            .unwrap_or_else(|| info.clone())
+            let mut merged = previous
+                .iter()
+                .find(|old| old.id() == info.id())
+                .unwrap_or(info)
+                .clone();
+            merged.last_read_succeeded = false;
+            merged
         })
         .collect()
 }
@@ -702,24 +767,15 @@ fn upsert_info(
     previous: &[MonitorBatteryInfo],
     info: MonitorBatteryInfo,
 ) -> Vec<MonitorBatteryInfo> {
-    let key = part_key(info.user_description.as_deref());
-    let Some(index) = previous
-        .iter()
-        .position(|old| part_key(old.user_description.as_deref()) == key)
-    else {
+    let Some(index) = previous.iter().position(|old| old.id() == info.id()) else {
         return previous.iter().cloned().chain([info]).collect();
     };
     let mut result = previous.to_vec();
-    result[index] = if info.battery_level.is_some() {
-        info
+    if info.battery_level.is_some() {
+        result[index] = info;
     } else {
-        MonitorBatteryInfo {
-            battery_level: previous[index].battery_level,
-            user_description: info.user_description,
-            observed_at_unix_ms: previous[index].observed_at_unix_ms,
-            last_read_succeeded: false,
-        }
-    };
+        result[index].last_read_succeeded = false;
+    }
     result
 }
 
@@ -822,15 +878,14 @@ fn edge_notification_messages(
             if previous_state[index] || !current_state[index] {
                 continue;
             }
-            let part = current.get(index);
-            let description = part.and_then(|part| part.user_description.as_deref());
-            let label = part.map(|_| part_display_name(device, description));
-            let has_custom = label
-                .as_deref()
-                .map(|label| label != default_part_name(description))
-                .unwrap_or(false);
-            let suffix = if current.len() >= 2 || has_custom {
-                format!(" {}", label.unwrap_or_else(|| "Central".to_string()))
+            let part = &current[index];
+            if device.is_part_hidden(part) {
+                continue;
+            }
+            let description = part.user_description.as_deref();
+            let label = part_display_name(device, description);
+            let suffix = if current.len() >= 2 || label != default_part_name(description) {
+                format!(" {label}")
             } else {
                 String::new()
             };
@@ -919,10 +974,7 @@ fn history_records(infos: &[MonitorBatteryInfo], timestamp: &str) -> Vec<History
         .filter_map(|info| {
             Some(HistoryRecord {
                 timestamp: timestamp.to_string(),
-                user_description: info
-                    .user_description
-                    .clone()
-                    .unwrap_or_else(|| "Central".into()),
+                user_description: info.id().to_owned(),
                 battery_level: i32::from(info.battery_level?),
             })
         })
@@ -1056,6 +1108,16 @@ fn enqueue_observation(service: &MonitorService, request: Request) {
     }
 }
 
+impl MonitorSnapshot {
+    pub(super) fn from_storage(config: Option<Value>, devices: Option<Value>) -> Self {
+        Self {
+            revision: 1,
+            config: normalize_config(config),
+            devices: normalize_devices(devices),
+        }
+    }
+}
+
 pub fn initialize(app: &AppHandle) -> Result<(), String> {
     if SERVICE.get().is_some() {
         return Ok(());
@@ -1063,15 +1125,16 @@ pub fn initialize(app: &AppHandle) -> Result<(), String> {
 
     let stored_config = storage::load_store_value(app, CONFIG_FILENAME, CONFIG_KEY)?;
     let stored_devices = storage::load_store_value(app, DEVICES_FILENAME, DEVICES_KEY)?;
-    let config = normalize_config(stored_config.clone());
-    let devices = normalize_devices(stored_devices.clone());
-    crate::diagnostics::update_identities(&devices);
-    crate::diagnostics::apply_config(app, &config);
-    let snapshot = MonitorSnapshot {
-        revision: 1,
-        config,
-        devices,
-    };
+    let snapshot = MonitorSnapshot::from_storage(stored_config.clone(), stored_devices.clone());
+    crate::diagnostics::update_identities(&snapshot.devices);
+    crate::diagnostics::apply_config(app, &snapshot.config);
+    #[cfg(windows)]
+    if !cfg!(debug_assertions)
+        && config_bool(&snapshot.config, "autoStart", false)
+        && let Err(error) = windows_autostart::restore_missing_entry(&app.package_info().name)
+    {
+        log::warn!("event=autostart_restore_failed error={error}");
+    }
     let cache = Arc::new(RwLock::new(snapshot.clone()));
     let wake = Arc::new(Notify::new());
     let (tx, rx) = mpsc::channel(256);
@@ -1212,6 +1275,14 @@ async fn actor_loop(
             } => {
                 let result = core.set_part_label(&id, source_description.as_deref(), label);
                 let _ = reply.send(result);
+            }
+            Request::SetPartHidden {
+                id,
+                part,
+                hidden,
+                reply,
+            } => {
+                let _ = reply.send(core.set_part_hidden(&id, part, hidden));
             }
             Request::SetDeviceCollapsed {
                 id,
@@ -1527,6 +1598,7 @@ impl MonitorCore {
             connection_status_known: Some(false),
             connection_observed_at_unix_ms: None,
             battery_part_labels: None,
+            hidden_battery_parts: BTreeSet::new(),
             extra: Map::new(),
         };
         apply_collapse(&mut registered, self.auto_collapse());
@@ -1600,6 +1672,21 @@ impl MonitorCore {
         if labels.is_empty() {
             device.battery_part_labels = None;
         }
+        self.commit_requested(candidate, false, true)?;
+        Ok(self.snapshot.clone())
+    }
+
+    fn set_part_hidden(
+        &mut self,
+        id: &str,
+        part: String,
+        hidden: bool,
+    ) -> Result<MonitorSnapshot, String> {
+        let Some(index) = self.device_index(id) else {
+            return Err(format!("Device not found: {id}"));
+        };
+        let mut candidate = self.snapshot.clone();
+        candidate.devices[index].set_part_hidden(part, hidden)?;
         self.commit_requested(candidate, false, true)?;
         Ok(self.snapshot.clone())
     }
@@ -2200,6 +2287,25 @@ pub async fn monitor_set_part_label(
 }
 
 #[tauri::command]
+pub async fn monitor_set_part_hidden(
+    id: String,
+    part: String,
+    hidden: bool,
+) -> Result<MonitorSnapshot, String> {
+    let (reply, receiver) = oneshot::channel();
+    send_request(
+        Request::SetPartHidden {
+            id,
+            part,
+            hidden,
+            reply,
+        },
+        receiver,
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn monitor_set_device_collapsed(
     id: String,
     collapsed: bool,
@@ -2471,6 +2577,7 @@ mod tests {
         MonitorBatteryInfo {
             battery_level: level,
             user_description: description.map(ToOwned::to_owned),
+            part_id: ble::disambiguated_part_id(description, std::iter::empty()),
             observed_at_unix_ms: Some(1),
             last_read_succeeded: level.is_some(),
         }
@@ -2561,6 +2668,120 @@ mod tests {
         );
         assert!(devices[0].is_disconnected);
         assert_eq!(devices[1].id, "b");
+    }
+
+    #[test]
+    fn hide_and_restore_through_saved_monitor_state() {
+        let mut device = normalize_devices(Some(json!([{
+            "batteryInfos": [{"user_description": null}, {"user_description": "Central"}]
+        }])))
+        .remove(0);
+        assert!(device.set_part_hidden("Missing".into(), true).is_err());
+        device.set_part_hidden("Central".into(), true).unwrap();
+        let mut restored = normalize_devices(Some(json!([device]))).remove(0);
+        assert!(restored.is_part_hidden(&restored.battery_infos[0]));
+        assert!(!restored.is_part_hidden(&restored.battery_infos[1]));
+        restored.battery_infos.clear();
+        restored.set_part_hidden("Central".into(), false).unwrap();
+        assert!(restored.hidden_battery_parts.is_empty());
+    }
+
+    #[test]
+    fn malformed_hidden_entries_do_not_unmute_valid_parts() {
+        let devices = normalize_devices(Some(json!([{"hiddenBatteryParts": ["Left", null]}])));
+        assert!(devices[0].is_part_hidden(&info(Some(10), Some("Left"))));
+    }
+
+    #[test]
+    fn hidden_parts_distinguish_unnamed_repeated_and_named_central_batteries() {
+        let device = normalize_devices(Some(json!([{
+            "name": "Split", "hiddenBatteryParts": ["Central"],
+            "batteryInfos": [
+                {"user_description": null, "battery_level": 10},
+                {"user_description": null, "battery_level": 15},
+                {"user_description": "Central", "battery_level": 90}
+            ]
+        }])))
+        .remove(0);
+        let parts = &device.battery_infos;
+        assert!(device.is_part_hidden(&parts[0]));
+        assert!(!device.is_part_hidden(&parts[1]));
+        assert!(!device.is_part_hidden(&parts[2]));
+        let before = parts
+            .iter()
+            .cloned()
+            .map(|mut part| {
+                part.battery_level = Some(50);
+                part
+            })
+            .collect::<Vec<_>>();
+        let config = normalize_config(Some(json!({"pushNotification": true})));
+        assert_eq!(
+            edge_notification_messages(&config, &device, &before, parts),
+            [
+                "Split Central battery dropped below 20%.",
+                "Split Central battery reached 80%."
+            ]
+        );
+        let records = history_records(parts, "2026-01-01T00:00:00Z");
+        assert_ne!(records[0].user_description, records[1].user_description);
+        assert_ne!(records[0].user_description, records[2].user_description);
+        assert_eq!(
+            upsert_info(&before, parts[1].clone())[1].battery_level,
+            Some(15)
+        );
+    }
+
+    #[test]
+    fn hidden_parts_survive_reload_and_migrate_saved_tray_selections() {
+        let devices = normalize_devices(Some(json!([
+            {"trayBatteryParts": ["Left", "Right"], "batteryInfos": [
+                {"user_description": null}, {"user_description": "Left"}, {"user_description": "Right"}
+            ]},
+            {"hiddenBatteryParts": ["Left", "Left", "Right", "Central"]},
+            {"trayBatteryParts": ["Left", "Left"], "batteryInfos": [{"user_description": null}]}
+        ])));
+        let saved = serde_json::to_value(&devices).unwrap();
+        assert_eq!(saved[0]["hiddenBatteryParts"], json!(["Central"]));
+        assert!(saved[0].get("trayBatteryParts").is_none());
+        assert_eq!(
+            saved[1]["hiddenBatteryParts"],
+            json!(["Central", "Left", "Right"])
+        );
+        assert!(saved[2].get("hiddenBatteryParts").is_none());
+        assert_eq!(normalize_devices(Some(saved)), devices);
+    }
+
+    #[test]
+    fn hidden_batteries_do_not_notify_or_silence_visible_batteries() {
+        let mut device = normalize_devices(Some(json!([{
+            "name": "Split", "batteryPartLabels": {"Central": "Dongle"},
+            "hiddenBatteryParts": ["Central", "Left"]
+        }])))
+        .remove(0);
+        let config = normalize_config(Some(json!({"pushNotification": true})));
+        let before = [
+            info(Some(50), None),
+            info(Some(50), Some("Left")),
+            info(Some(50), Some("Right")),
+        ];
+        let after = [
+            info(Some(10), None),
+            info(Some(90), Some("Left")),
+            info(Some(15), Some("Right")),
+        ];
+        assert_eq!(
+            edge_notification_messages(&config, &device, &before, &after),
+            ["Split Right battery dropped below 20%."]
+        );
+        device.hidden_battery_parts.remove("Left");
+        assert_eq!(
+            edge_notification_messages(&config, &device, &before, &after),
+            [
+                "Split Right battery dropped below 20%.",
+                "Split Left battery reached 80%."
+            ]
+        );
     }
 
     #[test]

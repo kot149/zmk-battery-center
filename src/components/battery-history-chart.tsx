@@ -13,6 +13,7 @@ import type { RegisteredDevice } from "@/utils/app-helpers";
 import DateRangePicker, { type DateRange } from "@/components/date-range-picker";
 import { useConfigContext } from "@/providers/config-provider";
 import { getRegisteredDeviceDisplayName } from "@/utils/app-helpers";
+import { descriptionFromPartId, getBatteryPartDisplayName } from "@/utils/battery-labels";
 
 // ── Types ──────────────────────────────────────────────
 import {
@@ -87,7 +88,7 @@ const BatteryHistoryChart: React.FC<BatteryHistoryChartProps> = ({ device, onClo
     [setConfig],
   );
 
-  const { recordedData, allKeys, isLoading, error, hasHistory } = useBatteryChartData({
+  const { recordedData, visibleKeys, isLoading, error, hasHistory } = useBatteryChartData({
     device,
     rangeMs,
     customRange,
@@ -95,7 +96,8 @@ const BatteryHistoryChart: React.FC<BatteryHistoryChartProps> = ({ device, onClo
   });
 
   const displayNameForKey = useCallback(
-    (key: string) => device.batteryPartLabels?.[key] ?? key,
+    (key: string) =>
+      getBatteryPartDisplayName(device.batteryPartLabels, descriptionFromPartId(key)),
     [device.batteryPartLabels],
   );
 
@@ -156,7 +158,11 @@ const BatteryHistoryChart: React.FC<BatteryHistoryChartProps> = ({ device, onClo
           </div>
         ) : recordedData.length === 0 ? (
           <div className="flex-1 flex items-center justify-center text-md text-muted-foreground">
-            {!hasHistory ? "No history recorded yet" : "No history in this range"}
+            {!hasHistory
+              ? "No history recorded yet"
+              : visibleKeys.length === 0
+                ? "All recorded batteries are hidden"
+                : "No history in this range"}
           </div>
         ) : (
           <ResponsiveContainer width="100%" height="100%" minWidth={1} minHeight={1}>
@@ -200,7 +206,7 @@ const BatteryHistoryChart: React.FC<BatteryHistoryChartProps> = ({ device, onClo
                       ? recordedData[atOrBefore]
                       : undefined;
                   const hasRecordedValueAtLabel =
-                    row != null && allKeys.some((key) => row[key] != null);
+                    row != null && visibleKeys.some((key) => row[key] != null);
                   if (!hasRecordedValueAtLabel) return null;
                   const fallbackStartIndex = atOrBefore;
 
@@ -228,7 +234,7 @@ const BatteryHistoryChart: React.FC<BatteryHistoryChartProps> = ({ device, onClo
                       <div style={{ fontWeight: 600, marginBottom: 4 }}>
                         {formatTooltipLabel(labelTimestamp)}
                       </div>
-                      {allKeys.map((key, i) => {
+                      {visibleKeys.map((key, i) => {
                         const val = resolveValue(key);
                         const isInterpolated = row?.[key] == null && val != null;
                         return (
@@ -296,7 +302,7 @@ const BatteryHistoryChart: React.FC<BatteryHistoryChartProps> = ({ device, onClo
                   );
                 }}
               />
-              {allKeys.map((key, i) => (
+              {visibleKeys.map((key, i) => (
                 <Line
                   key={key}
                   type="linear"

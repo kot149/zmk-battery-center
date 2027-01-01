@@ -49,7 +49,6 @@ pub fn run() {
             window::show_main_window(app);
         }))
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_positioner::init())
         .manage(external_integration::ExternalIntegrationState::default())
         .invoke_handler(tauri::generate_handler![
             diagnostics::get_log_level_state,
@@ -75,6 +74,7 @@ pub fn run() {
             monitor::monitor_remove_device,
             monitor::monitor_set_device_display_name,
             monitor::monitor_set_part_label,
+            monitor::monitor_set_part_hidden,
             monitor::monitor_set_device_collapsed,
             monitor::monitor_reorder_devices,
             monitor::monitor_reload,

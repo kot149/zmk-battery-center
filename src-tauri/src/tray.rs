@@ -413,12 +413,24 @@ fn init_native_menu(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn record_tray_position(app: &AppHandle, event: &TrayIconEvent) {
-    tauri_plugin_positioner::on_tray_event(app, event);
-    app.state::<crate::window::WindowState>()
-        .tray_position_known
-        .store(true, Ordering::Relaxed);
+#[cfg(target_os = "macos")]
+fn tray_click_position(app: &AppHandle) -> Option<tauri::LogicalPosition<f64>> {
+    // Tao reports the global cursor in pixels at the primary display's scale.
+    let primary = match app.primary_monitor() {
+        Ok(Some(monitor)) => monitor,
+        Ok(None) => {
+            log::warn!("event=tray_primary_monitor_missing");
+            return None;
+        }
+        Err(error) => {
+            log::warn!("event=tray_primary_monitor_failed error={error}");
+            return None;
+        }
+    };
+    app.cursor_position()
+        .inspect_err(|error| log::warn!("event=tray_cursor_position_failed error={error}"))
+        .ok()
+        .map(|position| position.to_logical(primary.scale_factor()))
 }
 
 pub fn init_tray(app_handle: AppHandle) {
@@ -447,26 +459,38 @@ pub fn init_tray(app_handle: AppHandle) {
         tray.on_tray_icon_event(|tray_handle, event| {
             let app = tray_handle.app_handle();
 
-            record_tray_position(app, &event);
+            if let TrayIconEvent::Click { rect, .. }
+            | TrayIconEvent::Enter { rect, .. }
+            | TrayIconEvent::Move { rect, .. } = &event
+            {
+                // Leave can report an empty rect after the Windows overflow menu closes.
+                let state = app.state::<crate::window::WindowState>();
+                *state.tray_rect.lock().unwrap() = Some(tauri::PhysicalRect {
+                    position: rect.position.to_physical(1.0),
+                    size: rect.size.to_physical(1.0),
+                });
+            }
 
-            // Let frontend know about the event
-            let _ = tauri::Emitter::emit(app, "tray_event", event.clone());
+            // AppKit opens the context menu on mouse down, including Control-click.
+            #[cfg(target_os = "macos")]
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left | MouseButton::Right,
+                button_state: MouseButtonState::Down,
+                ..
+            } = event
+            {
+                let click = tray_click_position(app);
+                let state = app.state::<crate::window::WindowState>();
+                *state.tray_click.lock().unwrap() = click;
+            }
 
-            // Handle click event
-            match event {
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } => {
-                    crate::window::toggle_main_window(app);
-                }
-                TrayIconEvent::Click {
-                    button: MouseButton::Right,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } => {}
-                _ => {}
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                crate::window::toggle_main_window(app);
             }
         });
     }

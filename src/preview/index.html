@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>zmk-battery-center UI Preview</title>
+    <style>
+      body {
+        margin: 0;
+        font:
+          14px system-ui,
+          sans-serif;
+        color: #334155;
+        background: #eef2f7;
+      }
+      form {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 16px;
+        padding: 14px 24px;
+        background: white;
+        border-bottom: 1px solid #d8dee8;
+      }
+      h1 {
+        margin: 0 auto 0 0;
+        font-size: 1.25rem;
+        color: #0f172a;
+      }
+      select,
+      button {
+        font: inherit;
+        color: inherit;
+        background: white;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        padding: 6px 10px;
+        cursor: pointer;
+      }
+      select {
+        margin-left: 6px;
+      }
+      button:hover {
+        background: #f1f5f9;
+      }
+      main {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(365px, 100%), 1fr));
+        align-items: start;
+        gap: 32px 24px;
+        width: min(100% - 24px, 1220px);
+        margin: 28px auto;
+      }
+      figure {
+        display: grid;
+        justify-content: center;
+        justify-items: center;
+        gap: 12px;
+        margin: 0;
+      }
+      figure[data-scenario="multiple"] {
+        grid-row: span 2;
+      }
+      @media (width < 409px) {
+        main {
+          width: 100%;
+        }
+        figure {
+          justify-content: safe center;
+          overflow-x: auto;
+        }
+      }
+      figcaption {
+        font-size: 1.125rem;
+        font-weight: 600;
+      }
+      iframe {
+        border: none;
+        border-radius: 10px;
+        box-shadow: 0 8px 24px #0f172a20;
+      }
+    </style>
+  </head>
+  <body>
+    <form>
+      <h1>zmk-battery-center UI Preview</h1>
+      <label>
+        Theme
+        <select name="theme">
+          <option value="dark">Dark</option>
+          <option value="light">Light</option>
+        </select>
+      </label>
+      <button type="submit">Reset</button>
+    </form>
+    <main></main>
+    <script type="module">
+      const select = document.querySelector('select[name="theme"]');
+      const theme =
+        new URLSearchParams(location.search).get("theme") === "light" ? "light" : "dark";
+      select.value = theme;
+      select.addEventListener("change", () => {
+        history.replaceState(null, "", `?theme=${select.value}`);
+      });
+
+      const gallery = document.querySelector("main");
+      const scenarios = [
+        ["empty", "First launch"],
+        ["multiple", "Main screen"],
+        ["update", "Update available"],
+        ["settings", "Settings"],
+        ["chart", "Battery history"],
+      ];
+      for (const [scenario, label] of scenarios) {
+        const figure = document.createElement("figure");
+        figure.dataset.scenario = scenario;
+        const caption = document.createElement("figcaption");
+        caption.textContent = label;
+        const frame = document.createElement("iframe");
+        frame.title = label;
+        frame.src = `./window.html?${new URLSearchParams({ scenario, theme })}`;
+        const syncTheme = () => {
+          frame.contentWindow.dispatchEvent(
+            new CustomEvent("preview-theme", { detail: select.value }),
+          );
+        };
+        select.addEventListener("change", syncTheme);
+        frame.addEventListener("load", () => {
+          if (select.value !== theme) syncTheme();
+        });
+        figure.append(caption, frame);
+        gallery.append(figure);
+      }
+    </script>
+  </body>
+</html>

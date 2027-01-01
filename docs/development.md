@@ -21,6 +21,16 @@ bun run dev
 
 `bun run dev` starts the Tauri application with the frontend development server. The equivalent direct command is `bun tauri dev`.
 
+### UI preview
+
+```sh
+bun run preview
+```
+
+This opens [the live preview](http://127.0.0.1:1422/preview/) in your browser. No Rust build, Tauri runtime, or keyboard is required. The gallery shows first launch, the main screen, an available update, Settings, and battery history side by side. Each preview runs independently.
+
+Use **Theme** to switch all previews between light and dark without losing your changes. **Reset** restores the initial screens and keeps the selected theme.
+
 ### Development data
 
 Debug builds store settings, registered devices, battery history, and logs under `.dev-data/` at the project root. Logs are in `.dev-data/logs/`. Release builds use the operating system's application data and log directories instead.
@@ -174,16 +184,6 @@ The test opens a local WebView2 debugging port for its own process. `scripts/win
 The browser E2E suite does **not** replace platform-specific Tauri integration tests. The Windows lifecycle test above is run manually; broader cross-platform native window and tray automation is not part of the current CI suite.
 
 ## Additional workflows
-
-### Update banner preview
-
-```sh
-bun run preview:update
-```
-
-Open `http://127.0.0.1:1421/`. The command builds the frontend and serves it with mocked keyboard and update data, without running Tauri or connecting a keyboard. Enable **Check for zmk-battery-center update** in Settings to display the sample banner. Restart the preview command after UI edits to rebuild it.
-
-Dismissal persists across preview reloads. Open `http://127.0.0.1:1421/?reset=1` to reset it and enable the sample update again.
 
 ### Dependency licenses
 

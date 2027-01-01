@@ -60,7 +60,6 @@ vi.mock("recharts", () => ({
 }));
 
 vi.mock("@/utils/battery-history", () => ({
-  readBatteryHistory: (...args: unknown[]) => mockReadBatteryHistory(...args),
   readBatteryHistorySnapshot: async (...args: unknown[]) => {
     const result = await mockReadBatteryHistory(...args);
     return Array.isArray(result)
@@ -70,26 +69,7 @@ vi.mock("@/utils/battery-history", () => ({
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
-  emit: vi.fn(async () => undefined),
   listen: (...args: unknown[]) => mockListen(...args),
-}));
-
-vi.mock("@/utils/storage", () => ({
-  load: vi.fn(async () => ({
-    get: vi.fn(async () => undefined),
-    set: vi.fn(async () => undefined),
-  })),
-  getStorePath: vi.fn(async (filename: string) => filename),
-}));
-
-vi.mock("@tauri-apps/plugin-autostart", () => ({
-  enable: vi.fn(async () => undefined),
-  isEnabled: vi.fn(async () => false),
-  disable: vi.fn(async () => undefined),
-}));
-
-vi.mock("@/utils/notification", () => ({
-  requestNotificationPermission: vi.fn(async () => true),
 }));
 
 const device: RegisteredDevice = {
@@ -120,14 +100,18 @@ function createRecordedData({
   }));
 }
 
-function renderChart() {
-  return render(
+function chart(hiddenBatteryParts?: string[], source = device) {
+  return (
     <ThemeProvider defaultTheme="dark">
       <ConfigProvider>
-        <BatteryHistoryChart device={device} onClose={vi.fn()} />
+        <BatteryHistoryChart device={{ ...source, hiddenBatteryParts }} onClose={vi.fn()} />
       </ConfigProvider>
-    </ThemeProvider>,
+    </ThemeProvider>
   );
+}
+
+function renderChart() {
+  return render(chart());
 }
 
 describe("BatteryHistoryChart", () => {
@@ -179,6 +163,47 @@ describe("BatteryHistoryChart", () => {
     mockRecharts.xAxisTicks = [];
     mockRecharts.tooltipContent = undefined;
     mockListen.mockImplementation(async () => mockUnlisten);
+  });
+
+  it("reuses chart data when the monitor sends the same hidden parts", async () => {
+    mockReadBatteryHistory.mockResolvedValue([
+      { timestamp: new Date().toISOString(), user_description: "Left", battery_level: 50 },
+    ]);
+    const view = render(chart(["Central"]));
+    await screen.findByTestId("line-chart");
+    const series = mockRecharts.lineChartData;
+    view.rerender(chart(["Central"]));
+    expect(mockRecharts.lineChartData).toBe(series);
+  });
+
+  it("hides legacy Central samples alongside the only named Central battery", async () => {
+    const timestamp = new Date().toISOString();
+    mockReadBatteryHistory.mockResolvedValue([
+      { timestamp, user_description: "Central", battery_level: 60 },
+      { timestamp, user_description: "~1:Central", battery_level: 59 },
+    ]);
+    render(
+      chart(["~1:Central"], {
+        ...device,
+        batteryInfos: [{ user_description: "Central", part_id: "~1:Central", battery_level: 59 }],
+      }),
+    );
+    await screen.findByText("All recorded batteries are hidden");
+  });
+
+  it("filters hidden history without losing records", async () => {
+    const timestamp = new Date().toISOString();
+    mockReadBatteryHistory.mockResolvedValue([
+      { timestamp, user_description: "Central", battery_level: 60 },
+      { timestamp, user_description: "Left", battery_level: 50 },
+    ]);
+    const view = render(chart(["Central"]));
+    await screen.findByTestId("line-chart");
+    expect(mockRecharts.lineChartData).toEqual([{ timestamp: Date.parse(timestamp), Left: 50 }]);
+    view.rerender(chart(["Central", "Left"]));
+    expect(screen.getByText("All recorded batteries are hidden")).toBeTruthy();
+    view.rerender(chart(["Left"]));
+    expect(mockRecharts.lineChartData).toEqual([{ timestamp: Date.parse(timestamp), Central: 60 }]);
   });
 
   it("shows empty message when no history exists", async () => {

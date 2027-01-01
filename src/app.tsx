@@ -1,16 +1,6 @@
 import "./app.css";
 import { listBatteryDevices, type BleDeviceInfo } from "./utils/ble";
-import {
-  useState,
-  useEffect,
-  useCallback,
-  useRef,
-  useMemo,
-  lazy,
-  Suspense,
-  type Dispatch,
-  type SetStateAction,
-} from "react";
+import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense } from "react";
 import Button from "./components/button";
 import RegisteredDevicesPanel from "./components/registered-devices-panel";
 import { logger } from "./utils/log";
@@ -24,7 +14,7 @@ import { useConfigContext } from "@/providers/config-provider";
 import { platform } from "@tauri-apps/plugin-os";
 import { invoke } from "@tauri-apps/api/core";
 import { useWindowEvents } from "@/hooks/use-window-events";
-import type { RegisteredDevice } from "@/utils/app-helpers";
+import { getVisibleBatteryInfos, type RegisteredDevice } from "@/utils/app-helpers";
 import { withTimeout } from "@/utils/common";
 import {
   checkForUpdate,
@@ -32,8 +22,6 @@ import {
   isUpdateDismissed,
   type UpdateInfo,
 } from "@/utils/update";
-
-export type { RegisteredDevice };
 
 enum State {
   main = "main",
@@ -46,7 +34,6 @@ enum State {
 
 const DEVICE_FETCH_TIMEOUT_MS = 20_000;
 const EMPTY_DEVICES: RegisteredDevice[] = [];
-const NOOP_SET_DEVICES: Dispatch<SetStateAction<RegisteredDevice[]>> = () => undefined;
 const LazySettings = lazy(() => import("@/components/settings"));
 
 function errorMessage(error: unknown): string {
@@ -66,6 +53,7 @@ function App() {
     removeDevice,
     setDeviceDisplayName,
     setPartLabel,
+    setPartHidden,
     setDeviceCollapsed,
     reorderDevices,
     reloadMonitor,
@@ -95,7 +83,7 @@ function App() {
       deviceList
         .map(
           (device) =>
-            `${device.id}:${device.isCollapsed}:${device.isDisconnected}:${device.batteryInfos.length}`,
+            `${device.id}:${device.isCollapsed}:${device.isDisconnected}:${getVisibleBatteryInfos(device).length}:${device.hiddenBatteryParts?.length ?? 0}`,
         )
         .join(","),
     [deviceList],
@@ -229,6 +217,12 @@ function App() {
         "Failed to save battery part label",
       ),
     [runDeviceMutation, setPartLabel],
+  );
+
+  const handleSetPartHidden = useCallback(
+    (id: string, part: string, hidden: boolean) =>
+      runDeviceMutation(() => setPartHidden(id, part, hidden), "Failed to save battery visibility"),
+    [runDeviceMutation, setPartHidden],
   );
 
   const handleSetDeviceCollapsed = useCallback(
@@ -467,10 +461,10 @@ function App() {
             <main className="container mx-auto">
               <RegisteredDevicesPanel
                 registeredDevices={deviceList}
-                setRegisteredDevices={NOOP_SET_DEVICES}
                 onRemoveDevice={handleRemoveDevice}
                 onSetDeviceDisplayName={handleSetDeviceDisplayName}
                 onSetPartLabel={handleSetPartLabel}
+                onSetPartHidden={handleSetPartHidden}
                 onSetDeviceCollapsed={handleSetDeviceCollapsed}
                 onReorderDevices={handleReorderDevices}
                 onChartOpenChange={handleChartOpenChange}

@@ -25,6 +25,7 @@ import {
   setMonitorDeviceCollapsed,
   setMonitorDeviceDisplayName,
   setMonitorPartLabel,
+  setMonitorPartHidden,
   type MonitorConfigPatch,
   type MonitorSnapshot,
   updateMonitorConfig,
@@ -47,6 +48,7 @@ type ConfigContextType = {
     sourceDescription: string | null,
     label: string | null,
   ) => Promise<void>;
+  setPartHidden: (id: string, part: string, hidden: boolean) => Promise<void>;
   setDeviceCollapsed: (id: string, collapsed: boolean) => Promise<void>;
   reorderDevices: (ids: string[]) => Promise<void>;
   reloadMonitor: () => Promise<void>;
@@ -250,6 +252,11 @@ export const ConfigProvider = ({ children }: { children: ReactNode }) => {
       runMonitorCommand(() => setMonitorPartLabel(id, sourceDescription, label)),
     [runMonitorCommand],
   );
+  const setPartHidden = useCallback(
+    (id: string, part: string, hidden: boolean) =>
+      runMonitorCommand(() => setMonitorPartHidden(id, part, hidden)),
+    [runMonitorCommand],
+  );
   const setDeviceCollapsed = useCallback(
     (id: string, collapsed: boolean) =>
       runMonitorCommand(() => setMonitorDeviceCollapsed(id, collapsed)),
@@ -277,6 +284,7 @@ export const ConfigProvider = ({ children }: { children: ReactNode }) => {
       removeDevice,
       setDeviceDisplayName,
       setPartLabel,
+      setPartHidden,
       setDeviceCollapsed,
       reorderDevices,
       reloadMonitor,
@@ -292,6 +300,7 @@ export const ConfigProvider = ({ children }: { children: ReactNode }) => {
       setDeviceCollapsed,
       setDeviceDisplayName,
       setPartLabel,
+      setPartHidden,
       snapshot,
     ],
   );

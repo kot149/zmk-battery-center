@@ -50,8 +50,11 @@ public static class TrayTestDriver {
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr window, uint message, UIntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string name, string title);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    public static IntPtr Taskbar() {
+        return FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Shell_TrayWnd", null);
+    }
     public static IntPtr Widget(uint processId) {
-        var bar = FindWindowEx(IntPtr.Zero, IntPtr.Zero, "Shell_TrayWnd", null);
+        var bar = Taskbar();
         if (bar == IntPtr.Zero) return IntPtr.Zero;
         IntPtr child = IntPtr.Zero;
         while ((child = FindWindowEx(bar, child, "Button", null)) != IntPtr.Zero) {
@@ -162,7 +165,9 @@ if ($Action -like 'widget*') {
         [TrayTestDriver]::CheckMenu([uint32]$ProcessId, $widget)
     } elseif ($Action -eq 'widget-position') {
         $main = [TrayTestDriver]::MainWindow([uint32]$ProcessId)
+        $bar = [TrayTestDriver]::Bounds([TrayTestDriver]::Taskbar())
         [pscustomobject]@{
+            vertical = ($bar[3] - $bar[1]) -gt ($bar[2] - $bar[0])
             widget = [TrayTestDriver]::Bounds($widget)
             dpi = [TrayTestDriver]::GetDpiForWindow($widget)
             window = [TrayTestDriver]::Bounds($main)

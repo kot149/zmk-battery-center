@@ -1,7 +1,13 @@
-/**
- * Keys in {@link batteryPartLabels} match the canonical part id used in battery history
- * (see appendBatteryHistory: null → "Central") so storage stays aligned with CSV user_description.
- */
+import type { BatteryInfo } from "./ble";
+
+export function batteryPartId(info: BatteryInfo): string {
+  return info.part_id ?? batteryPartLabelStorageKey(info.user_description);
+}
+
+export function descriptionFromPartId(id: string): string | null {
+  return id.replace(/^~\d+:/, "") || null;
+}
+
 export function batteryPartLabelStorageKey(userDescription: string | null | undefined): string {
   return userDescription ?? "Central";
 }
@@ -16,8 +22,6 @@ export function getBatteryPartDisplayName(
 ): string {
   const key = batteryPartLabelStorageKey(userDescription);
   const custom = batteryPartLabels?.[key];
-  if (custom != null && custom.trim() !== "") {
-    return custom.trim();
-  }
-  return defaultBatteryPartDisplayName(userDescription);
+  const label = typeof custom === "string" ? custom.trim() : "";
+  return label || defaultBatteryPartDisplayName(userDescription);
 }

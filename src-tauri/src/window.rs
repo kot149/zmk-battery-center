@@ -1,9 +1,9 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow, WebviewWindowBuilder};
-use tauri_plugin_positioner::{Position, WindowExt};
 #[cfg(target_os = "windows")]
 use windows::UI::ViewManagement::UISettings;
 
+mod placement;
 #[cfg(target_os = "windows")]
 mod suspension;
 
@@ -12,7 +12,9 @@ pub struct WindowState {
     requested_visible: AtomicBool,
     ready: AtomicBool,
     generation: AtomicU64,
-    pub tray_position_known: AtomicBool,
+    pub(crate) tray_rect: std::sync::Mutex<Option<tauri::PhysicalRect<i32, u32>>>,
+    #[cfg(target_os = "macos")]
+    pub(crate) tray_click: std::sync::Mutex<Option<tauri::LogicalPosition<f64>>>,
 }
 
 fn position_main_window(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
@@ -24,23 +26,11 @@ fn position_main_window(app: &AppHandle, window: &WebviewWindow) -> tauri::Resul
         window.set_position(tauri::LogicalPosition::new(x, y))?;
         #[cfg(not(target_os = "macos"))]
         window.set_position(tauri::PhysicalPosition::new(x, y))?;
-    } else if app
-        .state::<WindowState>()
-        .tray_position_known
-        .load(Ordering::Relaxed)
-    {
-        #[cfg(windows)]
-        let size = window.outer_size()?;
-        window.move_window(Position::TrayCenter)?;
-        // Windows can resize the popup during a move across monitors with different DPI.
-        #[cfg(windows)]
-        if window.outer_size()? != size {
-            window.move_window(Position::TrayCenter)?;
-        }
-    } else {
-        window.center()?;
+        return Ok(());
     }
-    Ok(())
+
+    let tray = *app.state::<WindowState>().tray_rect.lock().unwrap();
+    placement::position_at_tray(window, tray)
 }
 
 pub fn main_window_requested(app: &AppHandle) -> bool {
