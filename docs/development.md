@@ -177,7 +177,7 @@ The test opens a local WebView2 debugging port for its own process. `scripts/win
 ## CI and automation
 
 - [`ci.yml`](../.github/workflows/ci.yml) runs on push, pull requests, and manual dispatch. It checks frontend linting, formatting, and unit tests; Rust formatting, Clippy, and unit tests (Windows, macOS, Linux); and mocked browser E2E tests.
-- [`audit.yml`](../.github/workflows/audit.yml) runs dependency audits on `bun.lock` / `Cargo.lock` changes and on manual dispatch. Both Bun and Rust audits are non-blocking.
+- [`audit.yml`](../.github/workflows/audit.yml) runs on changes to dependency manifests, lockfiles, license checks, or the workflow itself, and on manual dispatch. Bun and Rust vulnerability audits are non-blocking. License violations fail the workflow.
 - [`build.yml`](../.github/workflows/build.yml) builds Tauri artifacts for macOS, Windows, and Linux, including supported x64/ARM64 targets.
 - [`release.yml`](../.github/workflows/release.yml) handles release automation.
 
