@@ -2,6 +2,7 @@ import { chromium, type Browser, type Page } from "@playwright/test";
 import type { Monitor } from "@tauri-apps/api/window";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createServer } from "node:net";
@@ -147,6 +148,13 @@ async function main() {
     return stdout.trim();
   };
   const metrics = async () => JSON.parse(await driver("metrics")) as Metrics;
+  const snapshotPath = resolve(dataDir, "external/battery-state-v1.json");
+  const readPublished = async () =>
+    JSON.parse(await readFile(snapshotPath, "utf8")) as {
+      revision: number;
+      generatedAtUnixMs: number;
+      devices: Array<{ id: string; displayName: string }>;
+    };
   const assertTray = (visible: boolean) =>
     waitFor(
       () => driver("tray-visible"),
@@ -209,6 +217,11 @@ async function main() {
       0,
       "Headless startup must not create WebView2 processes",
     );
+
+    await waitFor(async () => existsSync(snapshotPath), Boolean);
+    const initial = await readPublished();
+    assert.equal(initial.devices[0]?.id, "lifecycle-test-device");
+    assert.equal(initial.devices[0].displayName, "Lifecycle fixture");
 
     // The regular tray icon has not yet reported a position on cold startup.
     if (hasWidget) await waitFor(() => driver("widget"), Boolean);
@@ -279,12 +292,11 @@ async function main() {
     samples.hidden = await metrics();
     const stored = JSON.parse(await readFile(resolve(dataDir, "devices.json"), "utf8"));
     assert.equal(stored.devices[0].displayName, "Changed while hidden");
-    const readPublished = async () =>
-      JSON.parse(await readFile(resolve(dataDir, "external/battery-state-v1.json"), "utf8")) as {
-        revision: number;
-        generatedAtUnixMs: number;
-      };
-    const published = await readPublished();
+    const published = await waitFor(
+      readPublished,
+      (next) =>
+        next.revision > initial.revision && next.devices[0]?.displayName === "Changed while hidden",
+    );
     const hiddenAt = Date.now();
     await waitFor(
       readPublished,

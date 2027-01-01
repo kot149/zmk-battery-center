@@ -4,35 +4,14 @@
       ? window.__E2E_TAURI_SEED__
       : {};
 
-  const STORAGE_PREFIX = "__e2e_tauri_store__";
   const MONITOR_STATE_KEY = "__e2e_monitor_state__";
-  const memoryStores = seed.persist === false ? new Map() : null;
 
   function clone(value) {
     return structuredClone(value);
   }
 
-  function localStorageKey(path) {
-    return `${STORAGE_PREFIX}:${path}`;
-  }
-
-  function readStoreData(path) {
-    if (memoryStores) return memoryStores.get(path) ?? {};
-    const raw = window.localStorage.getItem(localStorageKey(path));
-    if (!raw) return {};
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return {};
-    }
-  }
-
-  function writeStoreData(path, data) {
-    if (memoryStores) memoryStores.set(path, data);
-    else window.localStorage.setItem(localStorageKey(path), JSON.stringify(data));
-  }
-
   function readSavedMonitorState() {
+    if (seed.persist === false) return null;
     const raw = window.localStorage.getItem(MONITOR_STATE_KEY);
     if (!raw) return null;
     try {
@@ -40,29 +19,6 @@
     } catch {
       return null;
     }
-  }
-
-  if (typeof window.Notification !== "function") {
-    class MockNotification {
-      static permission = "granted";
-
-      static requestPermission() {
-        return Promise.resolve("granted");
-      }
-
-      constructor() {}
-    }
-    window.Notification = MockNotification;
-  } else {
-    try {
-      Object.defineProperty(window.Notification, "permission", {
-        configurable: true,
-        get() {
-          return "granted";
-        },
-      });
-    } catch {}
-    window.Notification.requestPermission = () => Promise.resolve("granted");
   }
 
   window.__TAURI_OS_PLUGIN_INTERNALS__ = {
@@ -75,10 +31,10 @@
     exe_extension: "exe",
   };
 
-  const saved = memoryStores ? null : readSavedMonitorState();
+  const saved = readSavedMonitorState();
   const defaultConfig = {
     theme: "dark",
-    fetchInterval: 60_000,
+    fetchInterval: "auto",
     autoStart: false,
     updateCheckEnabled: false,
     autoCollapseDisconnectedDevices: false,
@@ -103,10 +59,8 @@
   };
 
   const state = {
-    nextRid: 1,
     nextEventId: 1,
-    ridToPath: new Map(),
-    monitors: new Set(),
+    dismissedVersions: saved?.dismissedVersions ?? [],
     invocations: [],
     revision: saved?.revision ?? 0,
     config: clone({ ...defaultConfig, ...(saved?.config ?? seed.config) }),
@@ -133,31 +87,17 @@
   }
 
   function writeSnapshotToStorage() {
-    if (memoryStores) return;
+    if (seed.persist === false) return;
     window.localStorage.setItem(
       MONITOR_STATE_KEY,
       JSON.stringify({
         revision: state.revision,
         config: state.config,
         devices: state.registeredDevices,
+        dismissedVersions: state.dismissedVersions,
       }),
     );
   }
 
-  if (seed.config !== undefined) {
-    writeStoreData("config.json", { config: clone(seed.config) });
-  }
-
-  window.__E2E_TAURI_MOCK_BUILD__ = {
-    state,
-    clone,
-    readStoreData,
-    writeStoreData,
-    hasStore: (path) =>
-      memoryStores
-        ? memoryStores.has(path)
-        : window.localStorage.getItem(localStorageKey(path)) !== null,
-    historyKey,
-    writeSnapshotToStorage,
-  };
+  window.__E2E_TAURI_MOCK_BUILD__ = { state, clone, historyKey, writeSnapshotToStorage };
 })();
