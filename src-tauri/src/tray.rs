@@ -413,6 +413,26 @@ fn init_native_menu(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn tray_click_position(app: &AppHandle) -> Option<tauri::LogicalPosition<f64>> {
+    // Tao reports the global cursor in pixels at the primary display's scale.
+    let primary = match app.primary_monitor() {
+        Ok(Some(monitor)) => monitor,
+        Ok(None) => {
+            log::warn!("event=tray_primary_monitor_missing");
+            return None;
+        }
+        Err(error) => {
+            log::warn!("event=tray_primary_monitor_failed error={error}");
+            return None;
+        }
+    };
+    app.cursor_position()
+        .inspect_err(|error| log::warn!("event=tray_cursor_position_failed error={error}"))
+        .ok()
+        .map(|position| position.to_logical(primary.scale_factor()))
+}
+
 pub fn init_tray(app_handle: AppHandle) {
     sync_config(&app_handle, &crate::monitor::current_config(&app_handle));
     #[cfg(not(target_os = "linux"))]
@@ -451,21 +471,26 @@ pub fn init_tray(app_handle: AppHandle) {
                 });
             }
 
-            // Handle click event
-            match event {
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } => {
-                    crate::window::toggle_main_window(app);
-                }
-                TrayIconEvent::Click {
-                    button: MouseButton::Right,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } => {}
-                _ => {}
+            // AppKit opens the context menu on mouse down, including Control-click.
+            #[cfg(target_os = "macos")]
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left | MouseButton::Right,
+                button_state: MouseButtonState::Down,
+                ..
+            } = event
+            {
+                let click = tray_click_position(app);
+                let state = app.state::<crate::window::WindowState>();
+                *state.tray_click.lock().unwrap() = click;
+            }
+
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                crate::window::toggle_main_window(app);
             }
         });
     }

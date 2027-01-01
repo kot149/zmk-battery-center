@@ -6,17 +6,27 @@ pub(super) fn position_at_tray(window: &WebviewWindow, tray: Option<Rect>) -> ta
     let Some(tray) = tray else {
         return window.center();
     };
-    let x = tray.position.x + tray.size.width as i32 / 2;
-    let y = tray.position.y + tray.size.height as i32 / 2;
-    // macOS monitor_from_point expects points, but tray events use physical pixels.
     #[cfg(target_os = "macos")]
-    let monitor = window.available_monitors()?.into_iter().find(|m| {
-        let origin = m.position();
-        (origin.x..origin.x + m.size().width as i32).contains(&x)
-            && (origin.y..origin.y + m.size().height as i32).contains(&y)
-    });
+    let click = {
+        use tauri::Manager;
+        *window
+            .state::<super::WindowState>()
+            .tray_click
+            .lock()
+            .unwrap()
+    };
+    #[cfg(target_os = "macos")]
+    let monitor = menu_bar_monitor(
+        click,
+        |x, y| window.monitor_from_point(x, y),
+        || window.current_monitor(),
+    )?;
     #[cfg(not(target_os = "macos"))]
-    let monitor = window.monitor_from_point(x.into(), y.into())?;
+    let monitor = {
+        let x = tray.position.x + tray.size.width as i32 / 2;
+        let y = tray.position.y + tray.size.height as i32 / 2;
+        window.monitor_from_point(x.into(), y.into())?
+    };
     let Some(monitor) = monitor else {
         return window.center();
     };
@@ -31,6 +41,7 @@ pub(super) fn position_at_tray(window: &WebviewWindow, tray: Option<Rect>) -> ta
             area,
             logical_size,
             monitor.scale_factor(),
+            click,
         ))
     }
     #[cfg(not(target_os = "macos"))]
@@ -46,15 +57,35 @@ pub(super) fn position_at_tray(window: &WebviewWindow, tray: Option<Rect>) -> ta
 }
 
 #[cfg(any(target_os = "macos", test))]
+fn menu_bar_monitor<T>(
+    click: Option<tauri::LogicalPosition<f64>>,
+    at_point: impl FnOnce(f64, f64) -> T,
+    current: impl FnOnce() -> T,
+) -> T {
+    click.map_or_else(current, |point| at_point(point.x, point.y))
+}
+
+#[cfg(any(target_os = "macos", test))]
 fn menu_bar_position(
     tray: Rect,
     area: Rect,
     size: tauri::LogicalSize<f64>,
     scale: f64,
+    click: Option<tauri::LogicalPosition<f64>>,
 ) -> tauri::LogicalPosition<f64> {
     let size: PhysicalSize<u32> = size.to_physical(scale);
-    let x = tray.position.x + tray.size.width as i32 / 2 - size.width as i32 / 2;
-    let y = tray.position.y + tray.size.height as i32;
+    let left = tray.position.x;
+    let right = left + tray.size.width as i32;
+    let top = tray.position.y;
+    let bottom = top + tray.size.height as i32;
+    // A mirrored menu bar can report the status item's frame on another screen.
+    let (center, y) = match click.map(|p| p.to_physical::<i32>(scale)) {
+        Some(p) if !(left..right).contains(&p.x) || !(top..bottom).contains(&p.y) => {
+            (p.x, area.position.y.max(p.y))
+        }
+        _ => (left + tray.size.width as i32 / 2, bottom),
+    };
+    let x = center - size.width as i32 / 2;
     fit_in_work_area(x, y, area, size).to_logical(scale)
 }
 
@@ -102,15 +133,73 @@ mod tests {
     }
 
     #[test]
+    fn selects_the_clicked_screen_in_points_instead_of_the_previous_screen() {
+        let primary = (rect(0, 62, 6016, 3322), 2.0);
+        let secondary = (rect(3008, 201, 1920, 1049), 1.0);
+        let at_point = |x: f64, y: f64| {
+            if (3008.0..4928.0).contains(&x) && (170.0..1250.0).contains(&y) {
+                secondary
+            } else {
+                primary
+            }
+        };
+        let position = |click| {
+            let (area, scale) = menu_bar_monitor(click, at_point, || primary);
+            menu_bar_position(
+                rect(4660, 0, 80, 62),
+                area,
+                tauri::LogicalSize::new(400.0, 300.0),
+                scale,
+                click,
+            )
+        };
+        assert_eq!(
+            position(Some(tauri::LogicalPosition::new(4270.0, 185.0))),
+            tauri::LogicalPosition::new(4070.0, 201.0)
+        );
+        assert_eq!(position(None), tauri::LogicalPosition::new(2150.0, 31.0));
+    }
+
+    #[test]
+    fn follows_a_retina_click_when_only_the_horizontal_coordinate_matches() {
+        let click = Some(tauri::LogicalPosition::new(-390.0, 12.0));
+        assert_eq!(
+            menu_bar_position(
+                rect(-800, 1800, 80, 50),
+                rect(-2880, 50, 2760, 1750),
+                tauri::LogicalSize::new(400.0, 300.0),
+                2.0,
+                click,
+            ),
+            tauri::LogicalPosition::new(-590.0, 25.0)
+        );
+    }
+
+    #[test]
+    fn follows_the_click_when_the_menu_bar_frame_is_on_the_primary_display() {
+        let area = rect(3008, 194, 1920, 1056);
+        let size = tauri::LogicalSize::new(400.0, 300.0);
+        let click = Some(tauri::LogicalPosition::new(4600.0, 182.0));
+        assert_eq!(
+            menu_bar_position(rect(5500, 0, 80, 48), area, size, 1.0, click),
+            tauri::LogicalPosition::new(4400.0, 194.0)
+        );
+        assert_eq!(
+            menu_bar_position(rect(4590, 170, 40, 24), area, size, 1.0, click),
+            tauri::LogicalPosition::new(4410.0, 194.0)
+        );
+    }
+
+    #[test]
     fn opens_below_the_menu_bar_in_points_and_avoids_the_dock() {
         let area = rect(-2880, 50, 2760, 1750);
         let size = tauri::LogicalSize::new(400.0, 300.0);
         assert_eq!(
-            menu_bar_position(rect(-800, 0, 80, 50), area, size, 2.0),
+            menu_bar_position(rect(-800, 0, 80, 50), area, size, 2.0, None),
             tauri::LogicalPosition::new(-580.0, 25.0)
         );
         assert_eq!(
-            menu_bar_position(rect(-160, 0, 80, 50), area, size, 2.0),
+            menu_bar_position(rect(-160, 0, 80, 50), area, size, 2.0, None),
             tauri::LogicalPosition::new(-460.0, 25.0)
         );
     }
