@@ -9,9 +9,11 @@ const dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig(({ mode }) => ({
   staged: {
-    "!(*.rs)": "vp fmt",
+    "!(*.rs|*.lock)": "vp fmt",
     "*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}": "vp lint",
     "*.rs": ["bun run format:rust:staged", () => "vp run lint:rust"],
+    "{bun.lock,package.json}": () => "bun run check-licenses --js-only",
+    "Cargo.{lock,toml}": () => "bun run check-licenses --cargo-only",
   },
   lint: {
     plugins: ["typescript", "unicorn", "oxc", "react"],
