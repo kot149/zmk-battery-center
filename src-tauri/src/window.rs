@@ -13,6 +13,8 @@ pub struct WindowState {
     ready: AtomicBool,
     generation: AtomicU64,
     pub(crate) tray_rect: std::sync::Mutex<Option<tauri::PhysicalRect<i32, u32>>>,
+    #[cfg(target_os = "macos")]
+    pub(crate) tray_click: std::sync::Mutex<Option<tauri::LogicalPosition<f64>>>,
 }
 
 fn position_main_window(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
