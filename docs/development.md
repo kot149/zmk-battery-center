@@ -33,9 +33,9 @@ Use **Theme** to switch all previews between light and dark without losing your 
 
 ### Development data
 
-Debug builds store settings, registered devices, battery history, and logs under `.dev-data/` at the project root. Logs are in `.dev-data/logs/`. Release builds use the operating system's application data and log directories instead.
+When you run `bun run dev`, the app stores settings, registered devices, and battery history in `.dev-data/` at the project root. Logs go in `.dev-data/logs/`.
 
-For a debug build, `ZMK_BATTERY_CENTER_DATA_DIR` changes the data directory. A relative path is resolved from the project root:
+Set `ZMK_BATTERY_CENTER_DATA_DIR` to use a different directory. Relative paths are resolved from the project root:
 
 ```sh
 # macOS / Linux shell
@@ -49,20 +49,20 @@ bun run dev
 Remove-Item Env:ZMK_BATTERY_CENTER_DATA_DIR
 ```
 
-**Note:** The environment-variable override applies only to debug builds. Do not rely on it to isolate data when launching a release binary.
+**Data safety:** Debug builds use the development directory only when `CARGO_MANIFEST_DIR` is set at runtime. If you launch a debug binary directly, set `CARGO_MANIFEST_DIR` to the absolute path of `src-tauri/`. Otherwise, the app ignores `ZMK_BATTERY_CENTER_DATA_DIR` and uses the operating system's application data directory. Release builds always use the operating system's application data and log directories.
 
 ## Build and code checks
 
-| Command                     | Purpose                                                             |
-| --------------------------- | ------------------------------------------------------------------- |
-| `bun run build:ui`          | Type-check and build the frontend                                   |
-| `bun run build:app`         | Build the Tauri release binary without an installer (`--no-bundle`) |
-| `bun run build`             | Build the application and platform bundles                          |
-| `bun run lint`              | Lint the frontend and scripts                                       |
-| `bun run lint:rust`         | Run Clippy on the Rust workspace                                    |
-| `bun run format:check`      | Check frontend and script formatting                                |
-| `bun run format:rust:check` | Check Rust formatting                                               |
-| `bun run check-versions`    | Verify version consistency                                          |
+| Command                               | Purpose                                                             |
+| ------------------------------------- | ------------------------------------------------------------------- |
+| `bun run build:ui`                    | Type-check and build the frontend                                   |
+| `bun run build:app`                   | Build the Tauri release binary without an installer (`--no-bundle`) |
+| `bun run build`                       | Build the application and platform bundles                          |
+| `bun run lint`                        | Lint the frontend and scripts                                       |
+| `bun run lint:rust`                   | Run Clippy on the Rust workspace                                    |
+| `bun run format:check`                | Check frontend and script formatting                                |
+| `bun run format:rust:check`           | Check Rust formatting                                               |
+| `bun run check-versions --tag vX.Y.Z` | Compare the release tag with the versions in all three manifests    |
 
 Use `bun run format` and `bun run format:rust` to apply formatting. `vite.config.ts` holds the Vite+ configuration for frontend tooling.
 
@@ -81,15 +81,16 @@ If an incremental Rust build appears stale, `cargo clean` removes Cargo's build 
 | -------------------- | -------------------------------------------------------------------- |
 | `src/`               | React/TypeScript frontend                                            |
 | `src/components/`    | UI components; `shadcn/` contains UI primitives                      |
+| `src/preview/`       | Browser preview gallery and sample data                              |
 | `src/providers/`     | React context providers                                              |
 | `src/hooks/`         | React hooks                                                          |
 | `src/utils/`         | Shared frontend utilities and Tauri command wrappers                 |
 | `src-tauri/src/`     | Rust backend, BLE monitoring, storage, windows, and tray integration |
 | `e2e/`               | Playwright UI-flow tests and mocked Tauri APIs                       |
-| `scripts/`           | Build support, previews, smoke tests, and maintenance tools          |
+| `scripts/`           | Build support, smoke tests, and maintenance tools                    |
 | `.github/workflows/` | CI, security audit, build, and release workflows                     |
 
-TypeScript and TSX filenames use **kebab-case**. Keep unit tests in the nearest `__tests__/` directory, with the same basename as the code being tested.
+TypeScript and TSX filenames under `src/` use **kebab-case**. Keep unit tests in the nearest `__tests__/` directory, with the same basename as the code being tested.
 
 ## Runtime architecture
 
@@ -151,7 +152,9 @@ bun run test:e2e -g "first launch"  # Filter tests by title
 bun run test:app
 ```
 
-This builds a release binary without installers, launches it, checks that it remains alive for a short interval (default: 8 seconds), and then terminates the launched process. The test does not verify BLE functionality.
+This builds a release binary without installers, launches it, checks that it stays running for 8 seconds by default, and then terminates it. The test does not verify BLE functionality.
+
+Quit any running instance first to test a fresh launch. If the new process exits early with code `0` and the test detects another instance, it still passes.
 
 Optional variables:
 
@@ -196,4 +199,4 @@ bun run check-licenses
 bun run generate-licenses
 ```
 
-`check-licenses` verifies JavaScript licenses and, when `cargo-deny` is installed, Rust licenses. `generate-licenses` uses `cargo-about` to regenerate Rust license information. The generated files are kept under `licenses/`.
+`check-licenses` verifies JavaScript licenses and, when `cargo-deny` is installed, Rust licenses. `generate-licenses` writes both `licenses/js-licenses.json` and `licenses/cargo-licenses.json`, using `cargo-about` for Rust dependencies.

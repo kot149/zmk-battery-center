@@ -1,6 +1,6 @@
 # External battery snapshot
 
-zmk-battery-center publishes cached battery state for local integrations. Consumers read the snapshot file only. The app does not open an HTTP server, socket, D-Bus service, named pipe, or WebSocket.
+zmk-battery-center publishes cached battery state to a local JSON file. Integrations read this file directly.
 
 Publishing is disabled by default. Enable **External battery snapshot** in Settings to publish `battery-state-v1.json`. Disabling it removes the existing snapshot file and stops further publishing.
 
@@ -12,13 +12,13 @@ Production files are stored in the app data directory:
 - macOS: `~/Library/Application Support/com.zmk-battery-center.app/external`
 - Linux: `$XDG_DATA_HOME/com.zmk-battery-center.app/external`, or `~/.local/share/com.zmk-battery-center.app/external` when `XDG_DATA_HOME` is unset
 
-Debug builds use `<repo>/.dev-data/external`, unless `ZMK_BATTERY_CENTER_DATA_DIR` is set. Relative values are resolved from the repository root.
+When `CARGO_MANIFEST_DIR` is set at runtime, debug builds write to `external/` under the [development data directory](development.md#development-data) (default: `<repo>/.dev-data/external/`). Otherwise, they use the production path above even if `ZMK_BATTERY_CENTER_DATA_DIR` is set.
 
 The directory is created on the first publish. Unix builds use mode `0700` for the directory and `0600` for files. Windows uses the parent directory ACL inheritance.
 
 ## `battery-state-v1.json`
 
-This is the common snapshot consumed by file-based integrations.
+Each device's `batteryParts` array includes all batteries, even those hidden in the app.
 
 ```json
 {
