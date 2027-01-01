@@ -33,22 +33,10 @@ export async function resizeWindowToContent() {
   await resizeWindow(width, height);
 }
 
-export function isWindowVisible() {
-  return appWindow.isVisible();
-}
-
-export function showWindow() {
-  return appWindow.show();
-}
-
 export function hideWindow() {
   return invoke("dismiss_main_window").catch((error) => {
     logger.error(`Failed to dismiss main window: ${error}`);
   });
-}
-
-export function setWindowFocus() {
-  return appWindow.setFocus();
 }
 
 export function setWindowAlwaysOnTop(alwaysOnTop: boolean) {

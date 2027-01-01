@@ -1108,6 +1108,16 @@ fn enqueue_observation(service: &MonitorService, request: Request) {
     }
 }
 
+impl MonitorSnapshot {
+    pub(super) fn from_storage(config: Option<Value>, devices: Option<Value>) -> Self {
+        Self {
+            revision: 1,
+            config: normalize_config(config),
+            devices: normalize_devices(devices),
+        }
+    }
+}
+
 pub fn initialize(app: &AppHandle) -> Result<(), String> {
     if SERVICE.get().is_some() {
         return Ok(());
@@ -1115,22 +1125,16 @@ pub fn initialize(app: &AppHandle) -> Result<(), String> {
 
     let stored_config = storage::load_store_value(app, CONFIG_FILENAME, CONFIG_KEY)?;
     let stored_devices = storage::load_store_value(app, DEVICES_FILENAME, DEVICES_KEY)?;
-    let config = normalize_config(stored_config.clone());
-    let devices = normalize_devices(stored_devices.clone());
-    crate::diagnostics::update_identities(&devices);
-    crate::diagnostics::apply_config(app, &config);
+    let snapshot = MonitorSnapshot::from_storage(stored_config.clone(), stored_devices.clone());
+    crate::diagnostics::update_identities(&snapshot.devices);
+    crate::diagnostics::apply_config(app, &snapshot.config);
     #[cfg(windows)]
     if !cfg!(debug_assertions)
-        && config_bool(&config, "autoStart", false)
+        && config_bool(&snapshot.config, "autoStart", false)
         && let Err(error) = windows_autostart::restore_missing_entry(&app.package_info().name)
     {
         log::warn!("event=autostart_restore_failed error={error}");
     }
-    let snapshot = MonitorSnapshot {
-        revision: 1,
-        config,
-        devices,
-    };
     let cache = Arc::new(RwLock::new(snapshot.clone()));
     let wake = Arc::new(Notify::new());
     let (tx, rx) = mpsc::channel(256);

@@ -1,13 +1,5 @@
-import { load, type Store, getStorePath } from "@/utils/storage";
 import { Theme } from "@/providers/theme-provider";
-import {
-  enable as enableAutostart,
-  isEnabled as isAutostartEnabled,
-  disable as disableAutostart,
-} from "@tauri-apps/plugin-autostart";
 import { platform, version } from "@tauri-apps/plugin-os";
-import { requestNotificationPermission } from "./notification";
-import { logger } from "./log";
 
 export enum NotificationType {
   LowBattery = "low_battery",
@@ -97,16 +89,6 @@ export const defaultConfig: Config = {
         ],
 };
 
-let configStoreInstance: Store | null = null;
-
-async function getConfigStore() {
-  if (!configStoreInstance) {
-    const storePath = await getStorePath("config.json");
-    configStoreInstance = await load(storePath, { autoSave: true, defaults: {} });
-  }
-  return configStoreInstance;
-}
-
 interface ClampBatteryThresholdBounds {
   min?: number;
   max?: number;
@@ -124,64 +106,4 @@ export function clampBatteryThreshold(
   if (rounded < min) return min;
   if (rounded > max) return max;
   return rounded;
-}
-
-export async function loadSavedConfig(): Promise<Config> {
-  const config = await getConfigStore().then((store: Store) =>
-    store.get<Partial<Config>>("config"),
-  );
-  logger.info(() => ["Loaded config", config]);
-  const merged: Config = {
-    ...defaultConfig,
-    ...config,
-    pushNotificationWhen: {
-      ...defaultConfig.pushNotificationWhen,
-      ...config?.pushNotificationWhen,
-    },
-    windowPosition: {
-      ...defaultConfig.windowPosition,
-      ...config?.windowPosition,
-    },
-  };
-  const candidateLow = clampBatteryThreshold(
-    merged.lowBatteryThreshold,
-    defaultConfig.lowBatteryThreshold,
-    { max: MAX_BATTERY_THRESHOLD - 1 },
-  );
-  const candidateHigh = clampBatteryThreshold(
-    merged.highBatteryThreshold,
-    defaultConfig.highBatteryThreshold,
-  );
-  const hasValidOrdering = candidateLow < candidateHigh;
-  const lowBatteryThreshold = hasValidOrdering ? candidateLow : defaultConfig.lowBatteryThreshold;
-  const highBatteryThreshold = hasValidOrdering
-    ? candidateHigh
-    : defaultConfig.highBatteryThreshold;
-  return { ...merged, lowBatteryThreshold, highBatteryThreshold };
-}
-
-export async function setConfig(config: Config) {
-  const [, isEnabled] = await Promise.all([
-    getConfigStore().then((store: Store) => store.set("config", config)),
-    isAutostartEnabled(),
-  ]);
-
-  // Set/Unset autostart
-  if (config.autoStart && !isEnabled) {
-    await enableAutostart();
-  } else if (!config.autoStart && isEnabled) {
-    await disableAutostart();
-  }
-
-  // Set/Unset notification permission
-  if (config.pushNotification) {
-    const isGranted = await requestNotificationPermission();
-    if (isGranted) {
-      logger.info("Notification permission granted");
-    } else {
-      logger.warn("Notification permission not granted");
-    }
-  }
-
-  logger.info(() => ["Set config", config]);
 }

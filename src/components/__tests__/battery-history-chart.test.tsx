@@ -60,7 +60,6 @@ vi.mock("recharts", () => ({
 }));
 
 vi.mock("@/utils/battery-history", () => ({
-  readBatteryHistory: (...args: unknown[]) => mockReadBatteryHistory(...args),
   readBatteryHistorySnapshot: async (...args: unknown[]) => {
     const result = await mockReadBatteryHistory(...args);
     return Array.isArray(result)
@@ -70,26 +69,7 @@ vi.mock("@/utils/battery-history", () => ({
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
-  emit: vi.fn(async () => undefined),
   listen: (...args: unknown[]) => mockListen(...args),
-}));
-
-vi.mock("@/utils/storage", () => ({
-  load: vi.fn(async () => ({
-    get: vi.fn(async () => undefined),
-    set: vi.fn(async () => undefined),
-  })),
-  getStorePath: vi.fn(async (filename: string) => filename),
-}));
-
-vi.mock("@tauri-apps/plugin-autostart", () => ({
-  enable: vi.fn(async () => undefined),
-  isEnabled: vi.fn(async () => false),
-  disable: vi.fn(async () => undefined),
-}));
-
-vi.mock("@/utils/notification", () => ({
-  requestNotificationPermission: vi.fn(async () => true),
 }));
 
 const device: RegisteredDevice = {

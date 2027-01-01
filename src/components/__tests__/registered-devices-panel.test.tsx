@@ -21,17 +21,15 @@ const sampleDevice: RegisteredDevice = {
   batteryInfos: [{ battery_level: 55, user_description: "Central" }],
 };
 
-function Harness({ initialDevices }: { initialDevices: RegisteredDevice[] }) {
-  const [registeredDevices, setRegisteredDevices] = useState(initialDevices);
-  return (
-    <>
-      <RegisteredDevicesPanel
-        registeredDevices={registeredDevices}
-        setRegisteredDevices={setRegisteredDevices}
-      />
-      <div data-testid="device-count">{registeredDevices.length}</div>
-    </>
-  );
+function panelActions() {
+  return {
+    onRemoveDevice: vi.fn(),
+    onSetDeviceDisplayName: vi.fn(),
+    onSetPartLabel: vi.fn(),
+    onSetPartHidden: vi.fn(),
+    onSetDeviceCollapsed: vi.fn(),
+    onReorderDevices: vi.fn(),
+  };
 }
 
 function ControlledCollapseHarness({ initialDevices }: { initialDevices: RegisteredDevice[] }) {
@@ -46,7 +44,12 @@ function ControlledCollapseHarness({ initialDevices }: { initialDevices: Registe
       {visible ? (
         <RegisteredDevicesPanel
           registeredDevices={registeredDevices}
-          setRegisteredDevices={setRegisteredDevices}
+          {...panelActions()}
+          onSetDeviceCollapsed={(id, isCollapsed) =>
+            setRegisteredDevices((devices) =>
+              devices.map((device) => (device.id === id ? { ...device, isCollapsed } : device)),
+            )
+          }
         />
       ) : null}
     </>
@@ -76,7 +79,7 @@ describe("RegisteredDevicesPanel", () => {
     render(
       <RegisteredDevicesPanel
         registeredDevices={[device]}
-        setRegisteredDevices={vi.fn()}
+        {...panelActions()}
         onSetPartHidden={onSetPartHidden}
       />,
     );
@@ -90,30 +93,18 @@ describe("RegisteredDevicesPanel", () => {
   });
 
   it("renders device rows with battery percentage", () => {
-    render(
-      <RegisteredDevicesPanel registeredDevices={[sampleDevice]} setRegisteredDevices={vi.fn()} />,
-    );
+    render(<RegisteredDevicesPanel registeredDevices={[sampleDevice]} {...panelActions()} />);
     expect(screen.getByText("MockBoard")).toBeTruthy();
     expect(screen.getByTestId("device-battery-level-dev-1-Central").textContent).toBe("55%");
   });
 
-  it("removes a device when Remove is chosen from the menu", async () => {
-    const user = userEvent.setup();
-    render(<Harness initialDevices={[sampleDevice]} />);
-
-    await openDeviceMenu(user, "MockBoard");
-    await user.click(screen.getByRole("button", { name: "Remove" }));
-
-    expect(screen.getByTestId("device-count").textContent).toBe("0");
-  });
-
-  it("calls onRemoveDevice when provided instead of filtering locally", async () => {
+  it("requests removal of the selected device", async () => {
     const user = userEvent.setup();
     const onRemoveDevice = vi.fn();
     render(
       <RegisteredDevicesPanel
         registeredDevices={[sampleDevice]}
-        setRegisteredDevices={vi.fn()}
+        {...panelActions()}
         onRemoveDevice={onRemoveDevice}
       />,
     );
@@ -122,13 +113,14 @@ describe("RegisteredDevicesPanel", () => {
     await user.click(screen.getByRole("button", { name: "Remove" }));
 
     expect(onRemoveDevice).toHaveBeenCalledWith(sampleDevice);
+    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
   });
 
   it("renders disconnected badge when device is marked disconnected", () => {
     render(
       <RegisteredDevicesPanel
         registeredDevices={[{ ...sampleDevice, isDisconnected: true }]}
-        setRegisteredDevices={vi.fn()}
+        {...panelActions()}
       />,
     );
 
@@ -139,7 +131,7 @@ describe("RegisteredDevicesPanel", () => {
     render(
       <RegisteredDevicesPanel
         registeredDevices={[{ ...sampleDevice, batteryInfos: [] }]}
-        setRegisteredDevices={vi.fn()}
+        {...panelActions()}
       />,
     );
 
@@ -152,50 +144,36 @@ describe("RegisteredDevicesPanel", () => {
         registeredDevices={[
           { ...sampleDevice, batteryInfos: [{ battery_level: null, user_description: "Central" }] },
         ]}
-        setRegisteredDevices={vi.fn()}
+        {...panelActions()}
       />,
     );
 
     expect(screen.getByTestId("device-battery-level-dev-1-Central").textContent).toBe("N/A");
   });
 
-  it("moves a device up when Move Up is clicked", async () => {
+  it.each([
+    ["Beta", "Move Up", ["b", "a", "c"]],
+    ["Beta", "Move Down", ["a", "c", "b"]],
+  ] as const)("requests the full device order for %s: %s", async (name, action, ids) => {
     const user = userEvent.setup();
-    const first: RegisteredDevice = { ...sampleDevice, id: "dev-a", name: "Alpha" };
-    const second: RegisteredDevice = { ...sampleDevice, id: "dev-b", name: "Beta" };
-    render(<Harness initialDevices={[first, second]} />);
+    const devices = [
+      { ...sampleDevice, id: "a", name: "Alpha" },
+      { ...sampleDevice, id: "b", name: "Beta" },
+      { ...sampleDevice, id: "c", name: "Gamma" },
+    ];
+    const actions = panelActions();
+    render(<RegisteredDevicesPanel registeredDevices={devices} {...actions} />);
 
-    await openDeviceMenu(user, "Beta");
-    await user.click(screen.getByRole("button", { name: "Move Up" }));
+    await openDeviceMenu(user, name);
+    await user.click(screen.getByRole("button", { name: action }));
 
-    const names = screen
-      .getAllByText(/Alpha|Beta/)
-      .map((el) => el.textContent)
-      .filter((v): v is string => !!v);
-    expect(names.slice(0, 2)).toEqual(["Beta", "Alpha"]);
-  });
-
-  it("moves a device down when Move Down is clicked", async () => {
-    const user = userEvent.setup();
-    const first: RegisteredDevice = { ...sampleDevice, id: "dev-a", name: "Alpha" };
-    const second: RegisteredDevice = { ...sampleDevice, id: "dev-b", name: "Beta" };
-    render(<Harness initialDevices={[first, second]} />);
-
-    await openDeviceMenu(user, "Alpha");
-    await user.click(screen.getByRole("button", { name: "Move Down" }));
-
-    const names = screen
-      .getAllByText(/Alpha|Beta/)
-      .map((el) => el.textContent)
-      .filter((v): v is string => !!v);
-    expect(names.slice(0, 2)).toEqual(["Beta", "Alpha"]);
+    expect(actions.onReorderDevices).toHaveBeenCalledWith(ids);
+    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
   });
 
   it("closes the menu when clicking outside overlay", async () => {
     const user = userEvent.setup();
-    render(
-      <RegisteredDevicesPanel registeredDevices={[sampleDevice]} setRegisteredDevices={vi.fn()} />,
-    );
+    render(<RegisteredDevicesPanel registeredDevices={[sampleDevice]} {...panelActions()} />);
 
     await openDeviceMenu(user, "MockBoard");
     expect(screen.getByRole("button", { name: "Remove" })).toBeTruthy();
@@ -206,30 +184,22 @@ describe("RegisteredDevicesPanel", () => {
     expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
   });
 
-  it("commits a custom device display name via setRegisteredDevices", async () => {
+  it("commits a custom device display name for the selected device", async () => {
     const user = userEvent.setup();
-    const onSet = vi.fn();
-    render(
-      <RegisteredDevicesPanel registeredDevices={[sampleDevice]} setRegisteredDevices={onSet} />,
-    );
+    const actions = panelActions();
+    render(<RegisteredDevicesPanel registeredDevices={[sampleDevice]} {...actions} />);
 
     await user.click(screen.getByRole("button", { name: "Edit device display name" }));
     const field = screen.getByDisplayValue("MockBoard");
     await user.clear(field);
     await user.keyboard("Custom KB{Enter}");
 
-    expect(onSet).toHaveBeenCalled();
-    const updater = onSet.mock.calls[onSet.mock.calls.length - 1]![0] as (
-      prev: RegisteredDevice[],
-    ) => RegisteredDevice[];
-    const next = updater([sampleDevice]);
-    expect(next[0].displayName).toBe("Custom KB");
-    expect(next[0].name).toBe("MockBoard");
+    expect(actions.onSetDeviceDisplayName).toHaveBeenCalledWith(sampleDevice.id, "Custom KB");
   });
 
-  it("commits a custom battery part label and persists via setRegisteredDevices", async () => {
+  it("commits a custom label for the selected battery part", async () => {
     const user = userEvent.setup();
-    const onSet = vi.fn();
+    const actions = panelActions();
     const dual: RegisteredDevice = {
       ...sampleDevice,
       batteryInfos: [
@@ -237,7 +207,7 @@ describe("RegisteredDevicesPanel", () => {
         { battery_level: 60, user_description: "Peripheral" },
       ],
     };
-    render(<RegisteredDevicesPanel registeredDevices={[dual]} setRegisteredDevices={onSet} />);
+    render(<RegisteredDevicesPanel registeredDevices={[dual]} {...actions} />);
 
     const editButtons = screen.getAllByRole("button", { name: "Edit battery part label" });
     expect(screen.getByText("Peripheral")).toBeTruthy();
@@ -247,10 +217,7 @@ describe("RegisteredDevicesPanel", () => {
     await user.clear(field);
     await user.keyboard("Right hand{Enter}");
 
-    expect(onSet).toHaveBeenCalled();
-    const updater = onSet.mock.calls[0][0] as (prev: RegisteredDevice[]) => RegisteredDevice[];
-    const next = updater([dual]);
-    expect(next[0].batteryPartLabels).toEqual({ Peripheral: "Right hand" });
+    expect(actions.onSetPartLabel).toHaveBeenCalledWith(dual.id, "Peripheral", "Right hand");
   });
 
   it("opens and closes chart while notifying parent callback", async () => {
@@ -259,7 +226,7 @@ describe("RegisteredDevicesPanel", () => {
     render(
       <RegisteredDevicesPanel
         registeredDevices={[sampleDevice]}
-        setRegisteredDevices={vi.fn()}
+        {...panelActions()}
         onChartOpenChange={onChartOpenChange}
       />,
     );

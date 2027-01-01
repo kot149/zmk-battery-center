@@ -1,20 +1,3 @@
-import { invoke } from "@tauri-apps/api/core";
-import { logger } from "./log";
-
-export async function sleep(ms: number) {
-  await new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-export function logAsyncWarning(context: string, error: unknown) {
-  void logger.warn(context, error);
-}
-
-export function fireAndForget(promise: Promise<unknown>, context: string) {
-  promise.catch((error) => {
-    logAsyncWarning(context, error);
-  });
-}
-
 export async function withTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,
@@ -34,8 +17,4 @@ export async function withTimeout<T>(
       clearTimeout(timeoutId);
     }
   }
-}
-
-export async function exitApp() {
-  await invoke("exit_app");
 }

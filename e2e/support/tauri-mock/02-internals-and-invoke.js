@@ -4,58 +4,7 @@
     throw new Error("E2E Tauri mock: run 01-env-and-state.js before 02-internals-and-invoke.js");
   }
 
-  const { state, clone, readStoreData, writeStoreData, historyKey, writeSnapshotToStorage } = build;
-
-  function getPathFromRid(rid) {
-    const path = state.ridToPath.get(rid);
-    if (!path) throw new Error(`Unknown store rid: ${String(rid)}`);
-    return path;
-  }
-
-  function ensureStore(path) {
-    const rid = state.nextRid++;
-    state.ridToPath.set(rid, path);
-    if (!build.hasStore(path)) writeStoreData(path, {});
-    return rid;
-  }
-
-  function storeGet(rid, key) {
-    const data = readStoreData(getPathFromRid(rid));
-    return Object.prototype.hasOwnProperty.call(data, key)
-      ? [clone(data[key]), true]
-      : [null, false];
-  }
-
-  function storeSet(rid, key, value) {
-    const path = getPathFromRid(rid);
-    const data = readStoreData(path);
-    data[key] = clone(value);
-    writeStoreData(path, data);
-  }
-
-  function storeDelete(rid, key) {
-    const path = getPathFromRid(rid);
-    const data = readStoreData(path);
-    const existed = Object.prototype.hasOwnProperty.call(data, key);
-    delete data[key];
-    writeStoreData(path, data);
-    return existed;
-  }
-
-  function storeEntries(rid) {
-    return Object.entries(readStoreData(getPathFromRid(rid))).map(([key, value]) => [
-      key,
-      clone(value),
-    ]);
-  }
-
-  function storeKeys(rid) {
-    return Object.keys(readStoreData(getPathFromRid(rid)));
-  }
-
-  function storeValues(rid) {
-    return Object.values(readStoreData(getPathFromRid(rid))).map(clone);
-  }
+  const { state, clone, historyKey, writeSnapshotToStorage } = build;
 
   function snapshot() {
     return clone({
@@ -231,31 +180,7 @@
         unregisterCallback(args.eventId);
         return null;
       }
-      if (cmd === "plugin:event|emit") {
-        emitEvent(args.event, args.payload);
-        return null;
-      }
 
-      if (cmd === "plugin:store|load") return ensureStore(args.path);
-      if (cmd === "plugin:store|get_store") return null;
-      if (cmd === "plugin:store|get") return storeGet(args.rid, args.key);
-      if (cmd === "plugin:store|set") {
-        storeSet(args.rid, args.key, args.value);
-        return null;
-      }
-      if (cmd === "plugin:store|has") return storeGet(args.rid, args.key)[1];
-      if (cmd === "plugin:store|delete") return storeDelete(args.rid, args.key);
-      if (cmd === "plugin:store|clear" || cmd === "plugin:store|reset") {
-        writeStoreData(getPathFromRid(args.rid), {});
-        return null;
-      }
-      if (cmd === "plugin:store|keys") return storeKeys(args.rid);
-      if (cmd === "plugin:store|values") return storeValues(args.rid);
-      if (cmd === "plugin:store|entries") return storeEntries(args.rid);
-      if (cmd === "plugin:store|length") return storeKeys(args.rid).length;
-      if (cmd === "plugin:store|reload" || cmd === "plugin:store|save") return null;
-
-      if (cmd === "get_dev_store_path") return null;
       if (cmd === "get_windows_text_scale_factor") return 1;
       if (cmd === "window_ready") return null;
 
@@ -273,17 +198,12 @@
         return next;
       }
       if (cmd === "monitor_is_update_dismissed") {
-        const versions = readStoreData("config.json").dismissedVersions;
-        return Array.isArray(versions) && versions.includes(args.version);
+        return state.dismissedVersions.includes(args.version);
       }
       if (cmd === "monitor_dismiss_update") {
-        const data = readStoreData("config.json");
-        const versions = Array.isArray(data.dismissedVersions)
-          ? data.dismissedVersions.filter((value) => typeof value === "string")
-          : [];
-        if (!versions.includes(args.version)) {
-          data.dismissedVersions = [...versions, args.version];
-          writeStoreData("config.json", data);
+        if (!state.dismissedVersions.includes(args.version)) {
+          state.dismissedVersions.push(args.version);
+          writeSnapshotToStorage();
         }
         return null;
       }
@@ -359,9 +279,6 @@
 
       if (cmd === "list_battery_devices") return clone(state.devices);
 
-      if (cmd === "read_battery_history") {
-        return clone(readHistory(args.deviceName, args.bleId, args.since));
-      }
       if (cmd === "read_battery_history_snapshot") {
         return clone({
           records: readHistory(args.deviceName, args.bleId, args.since),
@@ -370,30 +287,8 @@
         });
       }
 
-      if (cmd === "plugin:autostart|is_enabled") return false;
-      if (
-        cmd === "plugin:autostart|enable" ||
-        cmd === "plugin:autostart|disable" ||
-        cmd === "plugin:log|log" ||
-        cmd === "plugin:window|set_size" ||
-        cmd === "plugin:window|show" ||
-        cmd === "plugin:window|hide" ||
-        cmd === "plugin:window|set_focus" ||
-        cmd === "plugin:window|set_position" ||
-        cmd === "plugin:window|set_always_on_top" ||
-        cmd === "plugin:window|is_visible" ||
-        cmd === "plugin:window|get_all_windows" ||
-        cmd === "plugin:window|current_monitor" ||
-        cmd === "plugin:tray|get_by_id" ||
-        cmd === "exit_app"
-      ) {
-        if (cmd === "plugin:window|is_visible") return true;
-        if (cmd === "plugin:window|get_all_windows") return ["main"];
-        if (cmd === "plugin:window|current_monitor") return null;
-        if (cmd === "plugin:tray|get_by_id") return null;
-        return null;
-      }
-
+      if (cmd === "plugin:window|is_visible") return true;
+      if (cmd === "plugin:window|get_all_windows") return ["main"];
       return null;
     }
 
@@ -404,7 +299,6 @@
     window.__TAURI_INTERNALS__.callbacks = callbacks;
 
     window.__e2eTauriMock = {
-      emit: (eventName, payload) => invoke("plugin:event|emit", { event: eventName, payload }),
       emitBatteryInfo: async (id, batteryInfo) => {
         commit(() => updateDeviceBattery(id, [batteryInfo]));
       },
@@ -414,14 +308,10 @@
       setBatteryInfo: (id, infos) => {
         state.batteryById[id] = clone(infos);
       },
-      setHistory: (deviceName, bleId, records) => {
-        state.historyByKey[historyKey(deviceName, bleId)] = clone(records);
-      },
       appendHistory: (deviceName, bleId, records) => {
         appendHistory(deviceName, bleId, records);
       },
       getInvocations: () => clone(state.invocations),
-      readStore: (path) => clone(readStoreData(path)),
     };
   }
 

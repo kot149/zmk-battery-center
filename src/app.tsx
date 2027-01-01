@@ -1,16 +1,6 @@
 import "./app.css";
 import { listBatteryDevices, type BleDeviceInfo } from "./utils/ble";
-import {
-  useState,
-  useEffect,
-  useCallback,
-  useRef,
-  useMemo,
-  lazy,
-  Suspense,
-  type Dispatch,
-  type SetStateAction,
-} from "react";
+import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense } from "react";
 import Button from "./components/button";
 import RegisteredDevicesPanel from "./components/registered-devices-panel";
 import { logger } from "./utils/log";
@@ -33,8 +23,6 @@ import {
   type UpdateInfo,
 } from "@/utils/update";
 
-export type { RegisteredDevice };
-
 enum State {
   main = "main",
   addDeviceModal = "addDeviceModal",
@@ -46,7 +34,6 @@ enum State {
 
 const DEVICE_FETCH_TIMEOUT_MS = 20_000;
 const EMPTY_DEVICES: RegisteredDevice[] = [];
-const NOOP_SET_DEVICES: Dispatch<SetStateAction<RegisteredDevice[]>> = () => undefined;
 const LazySettings = lazy(() => import("@/components/settings"));
 
 function errorMessage(error: unknown): string {
@@ -474,7 +461,6 @@ function App() {
             <main className="container mx-auto">
               <RegisteredDevicesPanel
                 registeredDevices={deviceList}
-                setRegisteredDevices={NOOP_SET_DEVICES}
                 onRemoveDevice={handleRemoveDevice}
                 onSetDeviceDisplayName={handleSetDeviceDisplayName}
                 onSetPartLabel={handleSetPartLabel}

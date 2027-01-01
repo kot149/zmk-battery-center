@@ -333,8 +333,16 @@ pub async fn publish_monitor_snapshot(
     snapshot: &MonitorSnapshot,
 ) -> Result<(), String> {
     let external_dir = resolve_external_dir(app)?;
-    let snapshot_path = external_dir.join(BATTERY_STATE_FILENAME);
     let state = app.state::<ExternalIntegrationState>();
+    publish_monitor_snapshot_to(&external_dir, &state, snapshot).await
+}
+
+async fn publish_monitor_snapshot_to(
+    external_dir: &Path,
+    state: &ExternalIntegrationState,
+    snapshot: &MonitorSnapshot,
+) -> Result<(), String> {
+    let snapshot_path = external_dir.join(BATTERY_STATE_FILENAME);
     let mut inner = state.inner.lock().await;
     if inner.current_source_generation == 0 {
         inner.next_source_generation = inner.next_source_generation.saturating_add(1);
@@ -370,7 +378,146 @@ pub async fn publish_monitor_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use tempfile::tempdir;
+
+    fn snapshot() -> MonitorSnapshot {
+        let mut devices = crate::monitor::normalize_devices(Some(json!([{
+            "id": "キーボード",
+            "name": "Corne",
+            "displayName": "Work keyboard",
+            "batteryPartLabels": {"Central": "Main"},
+            "batteryInfos": [
+                {"battery_level": 0, "user_description": null, "observed_at_unix_ms": 100},
+                {"battery_level": 100, "user_description": "Peripheral"}
+            ]
+        }])));
+        let device = &mut devices[0];
+        device.is_disconnected = false;
+        device.connection_status_known = Some(true);
+        device.connection_observed_at_unix_ms = Some(110);
+        for part in &mut device.battery_infos {
+            part.last_read_succeeded = true;
+        }
+        MonitorSnapshot {
+            revision: 1,
+            config: json!({}),
+            devices,
+        }
+    }
+
+    #[test]
+    fn snapshot_preserves_utf8_keys_labels_and_part_order() {
+        let devices = external_devices(&snapshot());
+        let device = &devices[0];
+        assert_eq!(device.key, "devicee382ade383bce3839ce383bce38389");
+        assert_eq!(device.display_name, "Work keyboard");
+        let parts = &device.battery_parts;
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].id, "central");
+        assert_eq!(parts[0].display_name, "Main");
+        assert_eq!(parts[0].level_percent, Some(0));
+        assert_eq!(parts[0].observed_at_unix_ms, Some(100));
+        assert_eq!(parts[1].id, "part5065726970686572616c");
+        assert_eq!(parts[1].display_name, "Peripheral");
+        assert_eq!(parts[1].level_percent, Some(100));
+    }
+
+    #[test]
+    fn snapshot_reports_freshness_from_connection_and_last_read() {
+        let mut snapshot = snapshot();
+        snapshot.devices[0].battery_infos[1].last_read_succeeded = false;
+        for (known, disconnected, status, observed, freshness) in [
+            (true, false, "connected", Some(110), "current"),
+            (true, true, "disconnected", Some(110), "stale"),
+            (false, false, "unknown", None, "stale"),
+        ] {
+            snapshot.devices[0].connection_status_known = Some(known);
+            snapshot.devices[0].is_disconnected = disconnected;
+            let devices = external_devices(&snapshot);
+            let device = &devices[0];
+            assert_eq!(device.connection_status, status);
+            assert_eq!(device.connection_observed_at_unix_ms, observed);
+            assert_eq!(device.battery_parts[0].value_status, freshness);
+            assert_eq!(device.battery_parts[1].value_status, "stale");
+        }
+    }
+
+    #[test]
+    fn missing_and_invalid_saved_levels_are_unavailable() {
+        let mut snapshot = snapshot();
+        snapshot.devices = crate::monitor::normalize_devices(Some(json!([{
+            "batteryInfos": [{"battery_level": null}, {"battery_level": 101}]
+        }])));
+        let devices = external_devices(&snapshot);
+        let parts = &devices[0].battery_parts;
+        assert_eq!(parts.len(), 2);
+        for part in parts {
+            assert_eq!(part.level_percent, None);
+            assert_eq!(part.value_status, "unavailable");
+        }
+    }
+
+    fn loaded_snapshot() -> MonitorSnapshot {
+        MonitorSnapshot::from_storage(
+            Some(json!({"externalBatterySnapshot": true})),
+            Some(json!([{
+                "id": "kbd-1",
+                "name": "Corne",
+                "batteryInfos": [{"battery_level": 64, "observed_at_unix_ms": 100}]
+            }])),
+        )
+    }
+
+    fn read_published(dir: &Path) -> serde_json::Value {
+        let bytes = fs::read(dir.join(BATTERY_STATE_FILENAME)).unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn first_publish_includes_saved_devices_before_any_live_read() {
+        let dir = tempdir().unwrap();
+        let state = ExternalIntegrationState::default();
+        let initial = loaded_snapshot();
+        publish_monitor_snapshot_to(dir.path(), &state, &initial)
+            .await
+            .unwrap();
+
+        let published = read_published(dir.path());
+        let device = &published["devices"][0];
+        assert_eq!(device["id"], "kbd-1");
+        assert_eq!(device["connectionStatus"], "unknown");
+        let part = &device["batteryParts"][0];
+        assert_eq!(part["levelPercent"], 64);
+        assert_eq!(part["observedAtUnixMs"], 100);
+        assert_eq!(part["valueStatus"], "stale");
+    }
+
+    #[tokio::test]
+    async fn device_changes_replace_the_snapshot_even_if_an_older_publish_arrives_late() {
+        let dir = tempdir().unwrap();
+        let state = ExternalIntegrationState::default();
+        let initial = loaded_snapshot();
+        publish_monitor_snapshot_to(dir.path(), &state, &initial)
+            .await
+            .unwrap();
+        let first = read_published(dir.path());
+
+        let mut changed = initial.clone();
+        changed.revision += 1;
+        changed.devices[0].display_name = Some("Desk keyboard".into());
+        publish_monitor_snapshot_to(dir.path(), &state, &changed)
+            .await
+            .unwrap();
+        let latest = read_published(dir.path());
+        assert!(latest["revision"].as_u64().unwrap() > first["revision"].as_u64().unwrap());
+        assert_eq!(latest["devices"][0]["displayName"], "Desk keyboard");
+
+        publish_monitor_snapshot_to(dir.path(), &state, &initial)
+            .await
+            .unwrap();
+        assert_eq!(read_published(dir.path()), latest);
+    }
 
     #[test]
     fn stable_debug_path_uses_external_subdirectory() {

@@ -23,7 +23,6 @@ import {
 import type { BatteryInfo } from "@/utils/ble";
 import {
   batteryPartId,
-  batteryPartLabelStorageKey,
   defaultBatteryPartDisplayName,
   descriptionFromPartId,
   getBatteryPartDisplayName,
@@ -75,17 +74,16 @@ const ChartCurveIcon: React.FC<React.SVGProps<SVGSVGElement>> = (props) => (
 
 interface DeviceListProps {
   registeredDevices: RegisteredDevice[];
-  setRegisteredDevices: React.Dispatch<React.SetStateAction<RegisteredDevice[]>>;
-  onRemoveDevice?: (device: RegisteredDevice) => void | Promise<void>;
-  onSetDeviceDisplayName?: (id: string, displayName: string | null) => void | Promise<void>;
-  onSetPartLabel?: (
+  onRemoveDevice: (device: RegisteredDevice) => void | Promise<void>;
+  onSetDeviceDisplayName: (id: string, displayName: string | null) => void | Promise<void>;
+  onSetPartLabel: (
     id: string,
     sourceDescription: string | null,
     label: string | null,
   ) => void | Promise<void>;
-  onSetPartHidden?: (id: string, part: string, hidden: boolean) => void | Promise<void>;
-  onSetDeviceCollapsed?: (id: string, collapsed: boolean) => void | Promise<void>;
-  onReorderDevices?: (ids: string[]) => void | Promise<void>;
+  onSetPartHidden: (id: string, part: string, hidden: boolean) => void | Promise<void>;
+  onSetDeviceCollapsed: (id: string, collapsed: boolean) => void | Promise<void>;
+  onReorderDevices: (ids: string[]) => void | Promise<void>;
   onChartOpenChange?: (isOpen: boolean) => void;
   onLayoutChange?: () => void;
 }
@@ -260,7 +258,7 @@ const PartLabelView: React.FC<PartLabelViewProps> = ({
 type BatteryPartRowProps = {
   device: RegisteredDevice;
   b: BatteryInfo;
-  onToggleVisibility?: React.MouseEventHandler<HTMLButtonElement>;
+  onToggleVisibility: React.MouseEventHandler<HTMLButtonElement>;
   hidden: boolean;
   isEditing: boolean;
   displayName: string;
@@ -308,22 +306,20 @@ const BatteryPartRow: React.FC<BatteryPartRowProps> = ({
       className="group/labelrow relative flex w-full min-w-0 flex-nowrap items-center gap-4"
       data-testid={`device-battery-row-${device.id}-${partKey}`}
     >
-      {onToggleVisibility && (
-        <Button
-          type="button"
-          data-visibility={partKey}
-          className="absolute -left-8 h-6 w-8 p-0! pr-0.5! text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/labelrow:opacity-100 focus-visible:opacity-100"
-          aria-label={`${hidden ? "Show" : "Hide"} ${displayName}`}
-          title={
-            hidden
-              ? "Show battery and unmute its notifications"
-              : "Hide battery and mute its notifications"
-          }
-          onClick={onToggleVisibility}
-        >
-          <VisibilityIcon className="mx-auto size-4" />
-        </Button>
-      )}
+      <Button
+        type="button"
+        data-visibility={partKey}
+        className="absolute -left-8 h-6 w-8 p-0! pr-0.5! text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/labelrow:opacity-100 focus-visible:opacity-100"
+        aria-label={`${hidden ? "Show" : "Hide"} ${displayName}`}
+        title={
+          hidden
+            ? "Show battery and unmute its notifications"
+            : "Hide battery and mute its notifications"
+        }
+        onClick={onToggleVisibility}
+      >
+        <VisibilityIcon className="mx-auto size-4" />
+      </Button>
       <div className="box-border -mr-4 flex w-30 min-w-0 max-w-full shrink-0 flex-none items-center justify-start overflow-hidden">
         {isEditing ? (
           <PartLabelEdit
@@ -378,7 +374,6 @@ const OpenChartOverlay: React.FC<OpenChartOverlayProps> = ({ chartOpenId, device
 
 const RegisteredDevicesPanel: React.FC<DeviceListProps> = ({
   registeredDevices,
-  setRegisteredDevices,
   onRemoveDevice,
   onSetDeviceDisplayName,
   onSetPartLabel,
@@ -448,58 +443,19 @@ const RegisteredDevicesPanel: React.FC<DeviceListProps> = ({
   };
 
   const commitPartLabel = (deviceId: string, userDescription: string | null, value: string) => {
-    const partKey = batteryPartLabelStorageKey(userDescription);
-    const defaultName = defaultBatteryPartDisplayName(userDescription);
     const trimmed = value.trim();
-    if (onSetPartLabel) {
-      void onSetPartLabel(
-        deviceId,
-        userDescription,
-        trimmed === "" || trimmed === defaultName ? null : trimmed,
-      );
-      return;
-    }
-    setRegisteredDevices((prev) =>
-      prev.map((d) => {
-        if (d.id !== deviceId) {
-          return d;
-        }
-        const nextLabels: Record<string, string> = { ...d.batteryPartLabels };
-        if (trimmed === "" || trimmed === defaultName) {
-          delete nextLabels[partKey];
-        } else {
-          nextLabels[partKey] = trimmed;
-        }
-        if (Object.keys(nextLabels).length === 0) {
-          const { batteryPartLabels: _removed, ...rest } = d;
-          return rest;
-        }
-        return { ...d, batteryPartLabels: nextLabels };
-      }),
+    void onSetPartLabel(
+      deviceId,
+      userDescription,
+      trimmed === "" || trimmed === defaultBatteryPartDisplayName(userDescription) ? null : trimmed,
     );
   };
 
-  const commitDeviceDisplayName = (deviceId: string, value: string) => {
+  const commitDeviceDisplayName = (device: RegisteredDevice, value: string) => {
     const trimmed = value.trim();
-    if (onSetDeviceDisplayName) {
-      const device = registeredDevices.find((candidate) => candidate.id === deviceId);
-      void onSetDeviceDisplayName(
-        deviceId,
-        trimmed === "" || trimmed === device?.name ? null : trimmed,
-      );
-      return;
-    }
-    setRegisteredDevices((prev) =>
-      prev.map((d) => {
-        if (d.id !== deviceId) {
-          return d;
-        }
-        if (trimmed === "" || trimmed === d.name) {
-          const { displayName: _removed, ...rest } = d;
-          return rest;
-        }
-        return { ...d, displayName: trimmed };
-      }),
+    void onSetDeviceDisplayName(
+      device.id,
+      trimmed === "" || trimmed === device.name ? null : trimmed,
     );
   };
 
@@ -510,7 +466,7 @@ const RegisteredDevicesPanel: React.FC<DeviceListProps> = ({
   };
 
   const resetDeviceNameAndCloseEdit = (device: RegisteredDevice) => {
-    commitDeviceDisplayName(device.id, device.name);
+    commitDeviceDisplayName(device, device.name);
     setDeviceNameEditId(null);
   };
 
@@ -520,24 +476,11 @@ const RegisteredDevicesPanel: React.FC<DeviceListProps> = ({
     setLabelEdit({ deviceId: device.id, partKey: batteryPartId(info) });
   };
 
-  const toggleCollapse = (deviceId: string) => {
-    const device = registeredDevices.find((candidate) => candidate.id === deviceId);
-    if (!device) return;
-    if (onSetDeviceCollapsed) {
-      void onSetDeviceCollapsed(deviceId, !device.isCollapsed);
-    } else {
-      setRegisteredDevices((prev) =>
-        prev.map((current) =>
-          current.id === deviceId
-            ? {
-                ...current,
-                isCollapsed: !current.isCollapsed,
-              }
-            : current,
-        ),
-      );
-    }
-    onLayoutChange?.();
+  const moveDevice = (index: number, target: number) => {
+    const ids = registeredDevices.map((device) => device.id);
+    [ids[index], ids[target]] = [ids[target], ids[index]];
+    void onReorderDevices(ids);
+    handleMenuClose();
   };
 
   const resetLabelAndCloseEdit = (deviceId: string, userDescription: string | null) => {
@@ -578,23 +521,18 @@ const RegisteredDevicesPanel: React.FC<DeviceListProps> = ({
                   b={b}
                   hidden={hidden}
                   isEditing={labelEdit?.deviceId === device.id && labelEdit.partKey === partKey}
-                  onToggleVisibility={
-                    onSetPartHidden &&
-                    ((event) => {
-                      const button = event.currentTarget;
-                      const card = button.closest<HTMLElement>("[data-device-card]");
-                      if (event.detail === 0 && card && document.activeElement === button) {
-                        pendingFocus.current = {
-                          button,
-                          card,
-                          selector: hidden
-                            ? `[data-visibility="${CSS.escape(partKey)}"]`
-                            : "summary",
-                        };
-                      }
-                      void onSetPartHidden(device.id, partKey, !hidden);
-                    })
-                  }
+                  onToggleVisibility={(event) => {
+                    const button = event.currentTarget;
+                    const card = button.closest<HTMLElement>("[data-device-card]");
+                    if (event.detail === 0 && card && document.activeElement === button) {
+                      pendingFocus.current = {
+                        button,
+                        card,
+                        selector: hidden ? `[data-visibility="${CSS.escape(partKey)}"]` : "summary",
+                      };
+                    }
+                    void onSetPartHidden(device.id, partKey, !hidden);
+                  }}
                   displayName={getBatteryPartDisplayName(
                     device.batteryPartLabels,
                     b.user_description,
@@ -616,7 +554,10 @@ const RegisteredDevicesPanel: React.FC<DeviceListProps> = ({
                   <button
                     type="button"
                     className="-ml-1.5 shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:text-foreground"
-                    onClick={() => toggleCollapse(device.id)}
+                    onClick={() => {
+                      void onSetDeviceCollapsed(device.id, !isCollapsed);
+                      onLayoutChange?.();
+                    }}
                     aria-label={isCollapsed ? "Expand device" : "Collapse device"}
                   >
                     <ChevronDownIcon
@@ -642,7 +583,7 @@ const RegisteredDevicesPanel: React.FC<DeviceListProps> = ({
                             skipDeviceNameCommitOnBlur.current = false;
                             return;
                           }
-                          commitDeviceDisplayName(device.id, deviceNameDraft);
+                          commitDeviceDisplayName(device, deviceNameDraft);
                           setDeviceNameEditId(null);
                         }}
                         onEnter={() => deviceNameInputRef.current?.blur()}
@@ -687,56 +628,10 @@ const RegisteredDevicesPanel: React.FC<DeviceListProps> = ({
                       handleToggleChart(device.id);
                     }}
                     onOpenMenu={() => setMenuOpen(device.id)}
-                    onMoveUp={() => {
-                      if (deviceIdx > 0) {
-                        if (onReorderDevices) {
-                          const ids = registeredDevices.map((current) => current.id);
-                          [ids[deviceIdx - 1], ids[deviceIdx]] = [
-                            ids[deviceIdx],
-                            ids[deviceIdx - 1],
-                          ];
-                          void onReorderDevices(ids);
-                        } else {
-                          setRegisteredDevices((prev) => {
-                            const arr = [...prev];
-                            [arr[deviceIdx - 1], arr[deviceIdx]] = [
-                              arr[deviceIdx],
-                              arr[deviceIdx - 1],
-                            ];
-                            return arr;
-                          });
-                        }
-                      }
-                      handleMenuClose();
-                    }}
-                    onMoveDown={() => {
-                      if (deviceIdx < n - 1) {
-                        if (onReorderDevices) {
-                          const ids = registeredDevices.map((current) => current.id);
-                          [ids[deviceIdx + 1], ids[deviceIdx]] = [
-                            ids[deviceIdx],
-                            ids[deviceIdx + 1],
-                          ];
-                          void onReorderDevices(ids);
-                        } else {
-                          setRegisteredDevices((prev) => {
-                            const arr = [...prev];
-                            [arr[deviceIdx + 1], arr[deviceIdx]] = [
-                              arr[deviceIdx],
-                              arr[deviceIdx + 1],
-                            ];
-                            return arr;
-                          });
-                        }
-                      }
-                      handleMenuClose();
-                    }}
+                    onMoveUp={() => moveDevice(deviceIdx, deviceIdx - 1)}
+                    onMoveDown={() => moveDevice(deviceIdx, deviceIdx + 1)}
                     onRemove={async () => {
-                      if (onRemoveDevice) {
-                        await onRemoveDevice(device);
-                      } else {
-                        setRegisteredDevices((prev) => prev.filter((d) => d.id !== device.id));
-                      }
+                      await onRemoveDevice(device);
                       handleMenuClose();
                     }}
                   />
@@ -748,7 +643,7 @@ const RegisteredDevicesPanel: React.FC<DeviceListProps> = ({
                   ) : visibleInfos.length > 0 ? (
                     <div className="space-y-1 ml-7">{visibleInfos.map(renderPart)}</div>
                   ) : null)}
-                {!isCollapsed && onSetPartHidden && !!device.hiddenBatteryParts?.length && (
+                {!isCollapsed && !!device.hiddenBatteryParts?.length && (
                   <details className="group/hidden-parts ml-7 space-y-1" onToggle={onLayoutChange}>
                     <summary className="group/summary relative -left-px -ml-4 flex cursor-pointer list-none items-center pl-4 text-sm text-card-foreground/60 dark:text-muted-foreground hover:text-foreground dark:hover:text-foreground [&::-webkit-details-marker]:hidden">
                       <ChevronDownIcon className="absolute left-0 size-3 -rotate-90 opacity-0 transition-[opacity,rotate] duration-150 group-hover/summary:opacity-100 group-open/hidden-parts:rotate-0 group-open/hidden-parts:opacity-100" />
