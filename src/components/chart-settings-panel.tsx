@@ -49,6 +49,10 @@ const ChartSettingsPanel: React.FC<ChartSettingsPanelProps> = ({
   const settingsPanelRef = useRef<HTMLDivElement>(null);
   const settingsButtonRef = useRef<HTMLDivElement>(null);
 
+  useEffect(() => {
+    settingsButtonRef.current?.querySelector("button")?.focus();
+  }, []);
+
   // Lock clicks briefly after closing a Select to prevent the collapse click from reaching the panel
   const isClickLocked = useRef(false);
 

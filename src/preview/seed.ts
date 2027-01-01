@@ -5,7 +5,11 @@ const params = new URLSearchParams(location.search);
 const scenario = params.get("scenario");
 
 // Each recorded pair is [milliseconds before the last reading, battery percentage].
-const readings = Object.entries(batteryHistory);
+const readings = Object.entries(
+  scenario === "multiple"
+    ? { Left: batteryHistory.Central, Right: batteryHistory["Peripheral 0"] }
+    : batteryHistory,
+);
 const now = Date.now();
 const history = readings.flatMap(([user_description, samples]) =>
   samples.map(([ageMs, battery_level]) => ({
@@ -14,15 +18,20 @@ const history = readings.flatMap(([user_description, samples]) =>
     battery_level,
   })),
 );
-const split = {
-  id: "corne",
-  name: scenario === "multiple" ? "Split" : "Corne",
+const withDongle = scenario === "multiple";
+const split: MockRegisteredDevice = {
+  id: withDongle ? "split-dongle" : "corne",
+  name: withDongle ? "Split with Dongle" : "Corne",
   isDisconnected: false,
   batteryInfos: readings.map(([user_description, samples]) => ({
     user_description,
     battery_level: samples[samples.length - 1][1],
   })),
 };
+if (withDongle) {
+  split.batteryInfos.unshift({ user_description: null, battery_level: 0 });
+  split.hiddenBatteryParts = ["Central"];
+}
 const compact = {
   id: "planck",
   name: scenario === "multiple" ? "Disconnected" : "Planck",

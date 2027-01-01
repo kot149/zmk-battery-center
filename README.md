@@ -14,7 +14,7 @@ A system tray app to monitor the battery level of ZMK-based keyboards, built wit
   - Multiple keyboards simultaneously
 - Record battery level history and display in a graph
 - Multi-platform: Windows, macOS, Linux (limited, see [here](#limitations-on-linux) for details)
-- Display the first keyboard’s battery level in the macOS menu bar or on the Windows 11 taskbar (inspired by [ZMK Battery Bar](https://github.com/itouuuuuuuuu/zmk-battery-bar))
+- Display the first keyboard’s first two visible batteries in the macOS menu bar or Windows 11 taskbar (inspired by [ZMK Battery Bar](https://github.com/itouuuuuuuuu/zmk-battery-bar))
 - (Options)
   - Push notifications when
     - Keyboard battery level reaches / drops below a certain threshold

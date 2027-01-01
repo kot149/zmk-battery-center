@@ -69,6 +69,14 @@ export function setMonitorPartLabel(
   });
 }
 
+export function setMonitorPartHidden(
+  id: string,
+  part: string,
+  hidden: boolean,
+): Promise<MonitorSnapshot> {
+  return invoke<MonitorSnapshot>("monitor_set_part_hidden", { id, part, hidden });
+}
+
 export function setMonitorDeviceCollapsed(
   id: string,
   collapsed: boolean,

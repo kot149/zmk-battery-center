@@ -9,6 +9,11 @@ import {
 } from "../app-helpers";
 
 describe("App helpers", () => {
+  it("keeps valid hidden batteries when a stored entry is malformed", () => {
+    const [device] = normalizeLoadedDevices([{ hiddenBatteryParts: ["Left", null, "Left"] }]);
+    expect(device.hiddenBatteryParts).toEqual(["Left"]);
+  });
+
   describe("getRegisteredDeviceDisplayName", () => {
     it("prefers non-empty displayName", () => {
       expect(getRegisteredDeviceDisplayName({ name: "BLE", displayName: "Desk" })).toBe("Desk");

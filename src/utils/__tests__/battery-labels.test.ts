@@ -21,6 +21,12 @@ describe("batteryLabels", () => {
     expect(getBatteryPartDisplayName(labels, "Peripheral")).toBe("Right");
   });
 
+  it("does not treat inherited properties as custom labels", () => {
+    const labels = { Left: "L" };
+    expect(getBatteryPartDisplayName(labels, "constructor")).toBe("constructor");
+    expect(getBatteryPartDisplayName(labels, "__proto__")).toBe("__proto__");
+  });
+
   it("getBatteryPartDisplayName falls back to the default name", () => {
     expect(getBatteryPartDisplayName(undefined, null)).toBe("Central");
     expect(getBatteryPartDisplayName({}, "Peripheral")).toBe("Peripheral");

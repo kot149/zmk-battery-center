@@ -24,7 +24,7 @@ import { useConfigContext } from "@/providers/config-provider";
 import { platform } from "@tauri-apps/plugin-os";
 import { invoke } from "@tauri-apps/api/core";
 import { useWindowEvents } from "@/hooks/use-window-events";
-import type { RegisteredDevice } from "@/utils/app-helpers";
+import { getVisibleBatteryInfos, type RegisteredDevice } from "@/utils/app-helpers";
 import { withTimeout } from "@/utils/common";
 import {
   checkForUpdate,
@@ -66,6 +66,7 @@ function App() {
     removeDevice,
     setDeviceDisplayName,
     setPartLabel,
+    setPartHidden,
     setDeviceCollapsed,
     reorderDevices,
     reloadMonitor,
@@ -95,7 +96,7 @@ function App() {
       deviceList
         .map(
           (device) =>
-            `${device.id}:${device.isCollapsed}:${device.isDisconnected}:${device.batteryInfos.length}`,
+            `${device.id}:${device.isCollapsed}:${device.isDisconnected}:${getVisibleBatteryInfos(device).length}:${device.hiddenBatteryParts?.length ?? 0}`,
         )
         .join(","),
     [deviceList],
@@ -229,6 +230,12 @@ function App() {
         "Failed to save battery part label",
       ),
     [runDeviceMutation, setPartLabel],
+  );
+
+  const handleSetPartHidden = useCallback(
+    (id: string, part: string, hidden: boolean) =>
+      runDeviceMutation(() => setPartHidden(id, part, hidden), "Failed to save battery visibility"),
+    [runDeviceMutation, setPartHidden],
   );
 
   const handleSetDeviceCollapsed = useCallback(
@@ -471,6 +478,7 @@ function App() {
                 onRemoveDevice={handleRemoveDevice}
                 onSetDeviceDisplayName={handleSetDeviceDisplayName}
                 onSetPartLabel={handleSetPartLabel}
+                onSetPartHidden={handleSetPartHidden}
                 onSetDeviceCollapsed={handleSetDeviceCollapsed}
                 onReorderDevices={handleReorderDevices}
                 onChartOpenChange={handleChartOpenChange}

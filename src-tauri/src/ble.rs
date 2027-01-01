@@ -38,6 +38,8 @@ pub struct BleDeviceInfo {
 pub struct BatteryInfo {
     pub battery_level: Option<u8>,
     pub user_description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -60,6 +62,7 @@ pub struct BatteryMonitorStatusEvent {
 struct BatteryCharacteristicContext {
     characteristic: Characteristic,
     user_description: Option<String>,
+    part_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -272,10 +275,21 @@ async fn filter_battery_devices(devices: Vec<Device>) -> Vec<Device> {
         .collect()
 }
 
+// Keep ordinary history keys. Equal descriptors have only discovery order to distinguish them.
+pub(crate) fn disambiguated_part_id<'a>(
+    description: Option<&str>,
+    earlier: impl Iterator<Item = Option<&'a str>>,
+) -> Option<String> {
+    let occurrence = 1 + earlier.filter(|other| *other == description).count();
+    let name = description.unwrap_or_default();
+    (occurrence > 1 || name == "Central" || name.starts_with('~'))
+        .then(|| format!("~{occurrence}:{name}"))
+}
+
 async fn get_battery_characteristic_contexts(
     target_device: &Device,
 ) -> Result<Vec<BatteryCharacteristicContext>, String> {
-    let mut contexts = Vec::new();
+    let mut contexts: Vec<BatteryCharacteristicContext> = Vec::new();
     log::debug!(
         "event=battery_service_discovery device_id={}",
         format_device_id_for_store(target_device)
@@ -329,6 +343,10 @@ async fn get_battery_characteristic_contexts(
             );
             contexts.push(BatteryCharacteristicContext {
                 characteristic: battery_level_characteristic.clone(),
+                part_id: disambiguated_part_id(
+                    user_description.as_deref(),
+                    contexts.iter().map(|c| c.user_description.as_deref()),
+                ),
                 user_description,
             });
         }
@@ -359,6 +377,7 @@ async fn read_battery_infos_strict(
         battery_infos.push(BatteryInfo {
             battery_level: value.first().copied(),
             user_description: context.user_description.clone(),
+            part_id: context.part_id.clone(),
         });
     }
 
@@ -399,6 +418,7 @@ async fn read_battery_infos_best_effort(
         battery_infos.push(BatteryInfo {
             battery_level,
             user_description: context.user_description.clone(),
+            part_id: context.part_id.clone(),
         });
     }
 
@@ -445,11 +465,13 @@ enum NotificationOutcome {
 fn classify_notification_item(
     item: Option<Result<Vec<u8>, bluest::Error>>,
     user_description: &Option<String>,
+    part_id: &Option<String>,
 ) -> NotificationOutcome {
     match item {
         Some(Ok(data)) => NotificationOutcome::Emit(BatteryInfo {
             battery_level: data.first().copied(),
             user_description: user_description.clone(),
+            part_id: part_id.clone(),
         }),
         Some(Err(_)) | None => NotificationOutcome::Stop,
     }
@@ -581,7 +603,7 @@ async fn battery_notification_worker(args: BatteryNotificationWorkerArgs) {
                     }
                 }
 
-                match classify_notification_item(value, &context.user_description) {
+                match classify_notification_item(value, &context.user_description, &context.part_id) {
                     NotificationOutcome::Emit(battery_info) => {
                         let payload = BatteryInfoNotificationEvent {
                             id: device_id.clone(),
@@ -1212,6 +1234,7 @@ mod tests {
             battery_info: BatteryInfo {
                 battery_level: Some(80),
                 user_description: Some("Central".to_string()),
+                part_id: Some("~1:Central".to_string()),
             },
             session_id: 42,
         };
@@ -1257,12 +1280,15 @@ mod tests {
     #[test]
     fn notification_with_data_emits_first_byte() {
         let user_description = Some("Central".to_string());
-        let outcome = classify_notification_item(Some(Ok(vec![87, 1, 2])), &user_description);
+        let part_id = disambiguated_part_id(user_description.as_deref(), [None].into_iter());
+        let outcome =
+            classify_notification_item(Some(Ok(vec![87, 1, 2])), &user_description, &part_id);
 
         match outcome {
             NotificationOutcome::Emit(info) => {
                 assert_eq!(info.battery_level, Some(87));
                 assert_eq!(info.user_description, user_description);
+                assert_eq!(info.part_id.as_deref(), Some("~1:Central"));
             }
             NotificationOutcome::Stop => panic!("notification data should emit battery info"),
         }
@@ -1271,7 +1297,7 @@ mod tests {
     #[test]
     fn notification_with_empty_data_emits_none_level() {
         let user_description = Some("Peripheral".to_string());
-        let outcome = classify_notification_item(Some(Ok(vec![])), &user_description);
+        let outcome = classify_notification_item(Some(Ok(vec![])), &user_description, &None);
 
         match outcome {
             NotificationOutcome::Emit(info) => {
@@ -1284,15 +1310,18 @@ mod tests {
 
     #[test]
     fn notification_error_stops_worker() {
-        let outcome =
-            classify_notification_item(Some(Err(bluest::error::ErrorKind::Other.into())), &None);
+        let outcome = classify_notification_item(
+            Some(Err(bluest::error::ErrorKind::Other.into())),
+            &None,
+            &None,
+        );
 
         assert!(matches!(outcome, NotificationOutcome::Stop));
     }
 
     #[test]
     fn notification_stream_end_stops_worker() {
-        let outcome = classify_notification_item(None, &None);
+        let outcome = classify_notification_item(None, &None, &None);
 
         assert!(matches!(outcome, NotificationOutcome::Stop));
     }
