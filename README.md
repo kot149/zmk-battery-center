@@ -87,16 +87,16 @@ Feel free to report any issues you find on Linux, but I cannot guarantee that I 
 
 Also there are some limitations specifically on Linux:
 
-- The app may not appear around the system tray icon. Enable `Manual window positioning` (see [Window position is misaligned](#window-position-is-misaligned)) to place the window where you want it.
+- By default, the window opens in the center of the screen rather than next to the tray icon. Enable `Manual window positioning` (see [Window position is misaligned](#window-position-is-misaligned)) to place the window where you want it.
 - Tray icon left-click behavior depends on the SNI host (the desktop's tray implementation). On Ubuntu GNOME with the default `ubuntu-appindicators` extension, single left-click opens the context menu and **double-click** is required to toggle the window. On hosts that fully implement the SNI `Activate` method (e.g. KDE Plasma, sway/waybar), single left-click should toggle the window directly. Use the `Show` menu item as a universal fallback.
 - The app never disconnects the devices internally because call of `disconnect_device()` API on Linux causes OS-level disconnection. Unused connections might remain after the app exits.
-- `Pin window` relies on the X11 backend to stay above other windows. The app already forces X11 under a Wayland session, so it should work there too, but this has not been tested on Wayland.
+- On Wayland, the app requires XWayland because it uses the X11 backend.
 
 ## Troubleshooting
 
 ### Collect logs
 
-Open **Settings → Logging → Log level** and choose **Warn** (warnings and errors), **Info** (connection changes and recovery), or **Debug** (detailed retry information). The release default is Warn. Your selection is saved and stays unchanged when you hide the window or restart the app. Dependencies remain at Warn, and Trace is not recorded.
+Open **Settings → Log level** and choose **Warn** (warnings and errors), **Info** (connection changes and recovery), or **Debug** (detailed retry information). The release default is Warn. Your selection is saved and stays unchanged when you hide the window or restart the app. Dependencies remain at Warn, and Trace is not recorded.
 
 Use **Help → Open log directory** in the tray menu to find the files. Logs use the OS application log directory: `~/Library/Logs/com.zmk-battery-center.app` on macOS, the app's local-data `logs` directory on Windows, and its XDG data `logs` directory on Linux. The folder action resolves the exact location on your system. Logs rotate at 2 MiB and retain at most five files, including the current file.
 
@@ -132,9 +132,9 @@ On macOS, the app is blocked from opening as it is not signed. Allow the app to 
 
 ### Window position is misaligned
 
-Window position may be misaligned if the OS has problems handling multiple monitors or you are using vertical taskbar on Windows.
+On Linux, the window opens in the center of the screen by default. On other platforms, it may open in the wrong place when you use multiple monitors.
 
-You can manually move the window to the correct position to address this issue.
+To position the window manually:
 
 1. Right-click the tray icon or the Windows 11 taskbar widget
 2. Click `Control` > `Manual window positioning` in the menu
