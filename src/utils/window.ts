@@ -1,5 +1,4 @@
 import { LogicalPosition, LogicalSize, PhysicalPosition } from "@tauri-apps/api/dpi";
-import { Position, moveWindow } from "@tauri-apps/plugin-positioner";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { invoke } from "@tauri-apps/api/core";
 import { logger } from "./log";
@@ -8,24 +7,10 @@ import { platform } from "@tauri-apps/plugin-os";
 const appWindow = getCurrentWebviewWindow();
 const currentPlatform = platform();
 
-// These will be managed by useWindowEvents hook
-let isTrayPositionSet = false;
-let isWindowMovingByPlugin = false;
-
-export function setTrayPositionSet(value: boolean) {
-  isTrayPositionSet = value;
-}
-
-export function setIsWindowMovingByPlugin(value: boolean) {
-  isWindowMovingByPlugin = value;
-}
-
-export function getIsWindowMovingByPlugin(): boolean {
-  return isWindowMovingByPlugin;
-}
+export let isProgrammaticMoveInProgress = false;
 
 async function waitForWindowMoveEnd() {
-  while (isWindowMovingByPlugin) {
+  while (isProgrammaticMoveInProgress) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 }
@@ -72,32 +57,20 @@ export function setWindowAlwaysOnTop(alwaysOnTop: boolean) {
 
 export async function moveWindowToTrayCenter() {
   await waitForWindowMoveEnd();
-  isWindowMovingByPlugin = true;
+  isProgrammaticMoveInProgress = true;
   try {
-    if (isTrayPositionSet) {
-      await moveWindow(Position.TrayCenter);
-    } else {
-      await invoke("position_main_window_at_tray");
-    }
+    await invoke("position_main_window_at_tray");
   } finally {
-    isWindowMovingByPlugin = false;
+    isProgrammaticMoveInProgress = false;
   }
-}
-
-export async function moveWindowToCenter() {
-  await waitForWindowMoveEnd();
-  logger.debug(`Moving window to center`);
-  isWindowMovingByPlugin = true;
-  await moveWindow(Position.Center);
-  isWindowMovingByPlugin = false;
 }
 
 export async function moveWindowTo(x: number, y: number) {
   await waitForWindowMoveEnd();
   logger.debug(`Moving window to ${x}, ${y}`);
-  isWindowMovingByPlugin = true;
+  isProgrammaticMoveInProgress = true;
   const position =
     currentPlatform === "macos" ? new LogicalPosition(x, y) : new PhysicalPosition(x, y);
   await appWindow.setPosition(position);
-  isWindowMovingByPlugin = false;
+  isProgrammaticMoveInProgress = false;
 }

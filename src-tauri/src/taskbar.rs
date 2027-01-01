@@ -158,7 +158,7 @@ pub fn add_focus_item(
 }
 
 fn report_bounds(app: &AppHandle, bounds: Option<RECT>) {
-    use tauri::{PhysicalPosition, PhysicalSize, Rect, tray::TrayIconEvent};
+    use tauri::{PhysicalPosition, PhysicalRect, PhysicalSize};
 
     if BOUNDS.replace(bounds) == bounds {
         return;
@@ -168,24 +168,11 @@ fn report_bounds(app: &AppHandle, bounds: Option<RECT>) {
     if let Err(error) = app.run_on_main_thread(move || {
         // Detaching is asynchronous. Ignore callbacks from a replaced worker.
         if WORKER.with_borrow(|worker| worker.as_ref().is_some_and(|w| w.id == id)) {
-            if let Some(r) = bounds {
-                let position = PhysicalPosition::new(r.left, r.top);
-                crate::tray::record_tray_position(
-                    &handle,
-                    &TrayIconEvent::Move {
-                        id: "taskbar".into(),
-                        position: position.cast(),
-                        rect: Rect {
-                            position: position.into(),
-                            size: PhysicalSize::new(
-                                (r.right - r.left) as u32,
-                                (r.bottom - r.top) as u32,
-                            )
-                            .into(),
-                        },
-                    },
-                );
-            }
+            let state = handle.state::<crate::window::WindowState>();
+            *state.tray_rect.lock().unwrap() = bounds.map(|r| PhysicalRect {
+                position: PhysicalPosition::new(r.left, r.top),
+                size: PhysicalSize::new((r.right - r.left) as u32, (r.bottom - r.top) as u32),
+            });
             set_widget_active(&handle, bounds.is_some());
         }
     }) {

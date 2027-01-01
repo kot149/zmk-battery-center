@@ -23,7 +23,7 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 vi.mock("@/utils/window", () => ({
   hideWindow: vi.fn(),
   moveWindowTo: vi.fn(async () => undefined),
-  getIsWindowMovingByPlugin: vi.fn(() => false),
+  isProgrammaticMoveInProgress: false,
   setWindowAlwaysOnTop: vi.fn(async () => undefined),
 }));
 

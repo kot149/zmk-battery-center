@@ -152,16 +152,42 @@ async function main() {
       () => driver("tray-visible"),
       (value) => value === (visible ? "True" : "False"),
     );
-  const assertWidgetPosition = async () => {
+  const assertWidgetPosition = async (page: Page) => {
     const rects = await driver("widget-position");
-    const { widget, window } = JSON.parse(rects);
-    assert(
-      Math.abs(widget[0] + widget[2] - window[0] - window[2]) <= 2,
-      `Window must be centered on the widget: ${rects}`,
+    const { widget, window, vertical } = JSON.parse(rects);
+    const monitors = await invoke<Monitor[]>(page, "plugin:window|available_monitors");
+    const monitor = monitors.find(
+      ({ position, size }) =>
+        widget[0] >= position.x &&
+        widget[0] < position.x + size.width &&
+        widget[1] >= position.y &&
+        widget[1] < position.y + size.height,
     );
+    assert(monitor, `No monitor for widget: ${rects}`);
+    const { position, size } = monitor.workArea;
+    const right = position.x + size.width;
+    const bottom = position.y + size.height;
     assert(
-      window[3] === widget[1] || window[1] === widget[3],
-      `Window must touch the widget vertically: ${rects}`,
+      window[0] >= position.x &&
+        window[2] <= right &&
+        window[1] >= position.y &&
+        window[3] <= bottom,
+      `Window must fit in the work area: ${rects}`,
+    );
+    const axis = vertical ? 1 : 0;
+    const cross = vertical ? 0 : 1;
+    assert(
+      window[cross + 2] === widget[cross] || window[cross] === widget[cross + 2],
+      `Window must touch the widget: ${rects}`,
+    );
+    const center = (widget[axis] + widget[axis + 2]) / 2;
+    const length = window[axis + 2] - window[axis];
+    const start = vertical ? position.y : position.x;
+    const end = vertical ? bottom : right;
+    const expected = Math.max(start, Math.min(center - length / 2, end - length));
+    assert(
+      Math.abs(window[axis] - expected) <= 1,
+      `Window must be centered on the widget unless constrained by the work area: ${rects}`,
     );
   };
   let browser: Browser | undefined;
@@ -212,7 +238,7 @@ async function main() {
     assert((await page.locator("#app").innerText()).length > 0, "Window must render content");
     const first = { page, duration: Date.now() - firstClickAt };
     samples.firstOpenMs = first.duration;
-    if (hasWidget) await assertWidgetPosition();
+    if (hasWidget) await assertWidgetPosition(page);
     assert.equal(
       await invoke<string>(first.page, "plugin:app|identifier"),
       "com.zmk-battery-center.lifecycle-test",
@@ -312,39 +338,43 @@ async function main() {
       }
       await driver("widget-invoke");
       await waitFor(visible, Boolean);
-      await assertWidgetPosition();
+      await assertWidgetPosition(page);
       await invoke(page, "monitor_update_config", { patch: { pinWindow: false } });
       await page.getByRole("button", { name: "Settings" }).click();
       const widget = () => driver("widget");
       const percentage = page.getByRole("switch", { name: "Battery percentage" });
       const icon = page.getByRole("switch", { name: "App icon" });
       const battery = page.getByRole("switch", { name: "Battery icon" });
-      const widgetWidth = async () => {
-        const { widget, dpi } = JSON.parse(await driver("widget-position"));
-        return { width: widget[2] - widget[0], dpi };
+      const widgetLength = async () => {
+        const { widget, dpi, vertical } = JSON.parse(await driver("widget-position"));
+        const axis = vertical ? 1 : 0;
+        return { length: widget[axis + 2] - widget[axis], dpi };
       };
-      const { width: initialWidth, dpi } = await widgetWidth();
+      const { length: initialLength, dpi } = await widgetLength();
       // The role label and "--" share padding when the battery icon is hidden.
-      const narrowWidth = Math.min(initialWidth, Math.ceil(((12 + 22 + 10) * dpi) / 96));
+      const shortLength = Math.min(initialLength, Math.ceil(((12 + 22 + 10) * dpi) / 96));
       for (const checked of [false, true]) {
         await battery.click();
         await waitFor(
           () => battery.isChecked(),
           (value) => value === checked,
         );
-        await waitFor(widgetWidth, ({ width }) => width === (checked ? initialWidth : narrowWidth));
+        await waitFor(
+          widgetLength,
+          ({ length }) => length === (checked ? initialLength : shortLength),
+        );
         await invoke(page, "position_main_window_at_tray");
-        await assertWidgetPosition();
+        await assertWidgetPosition(page);
         // A focus loss hides the unpinned window after 200 ms.
         await delay(300);
-        assert(await visible(), "Changing widget width must not hide the main window");
+        assert(await visible(), "Changing widget length must not hide the main window");
         assert(await icon.isVisible(), "Settings must remain open");
       }
       await page.screenshot({ path: resolve(dataDir, "taskbar-settings.png") });
       await driver("widget-double");
       await delay(300);
       assert(await visible(), "Two clicks must restore the original visibility");
-      await assertWidgetPosition();
+      await assertWidgetPosition(page);
       await icon.click();
       await page.getByRole("switch", { name: "Role label" }).click();
       await battery.click();

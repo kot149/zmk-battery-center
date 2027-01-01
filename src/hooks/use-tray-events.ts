@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { TrayIcon, TrayIconEvent } from "@tauri-apps/api/tray";
+import { TrayIcon } from "@tauri-apps/api/tray";
 import { Menu, Submenu, CheckMenuItem } from "@tauri-apps/api/menu";
 import {
   isWindowVisible,
@@ -8,7 +8,6 @@ import {
   hideWindow,
   moveWindowToTrayCenter,
   setWindowFocus,
-  setTrayPositionSet,
   moveWindowTo,
 } from "@/utils/window";
 import { exitApp } from "@/utils/common";
@@ -146,20 +145,6 @@ export function useTrayEvents({
       if (!isLinux && !tray) {
         logger.error("Tray icon not found");
         return;
-      }
-
-      // Set tray position flag on first tray event
-      let isTrayPositionSet = false;
-      if (tray) {
-        track(
-          await listen<TrayIconEvent>("tray_event", () => {
-            if (!isTrayPositionSet) {
-              isTrayPositionSet = true;
-              setTrayPositionSet(true);
-              logger.info("Tray position set");
-            }
-          }),
-        );
       }
 
       // Handle tray left click

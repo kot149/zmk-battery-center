@@ -5,7 +5,7 @@ import { Config } from "@/utils/config";
 import {
   hideWindow,
   moveWindowTo,
-  getIsWindowMovingByPlugin,
+  isProgrammaticMoveInProgress,
   setWindowAlwaysOnTop,
 } from "@/utils/window";
 import { platform } from "@tauri-apps/plugin-os";
@@ -95,7 +95,7 @@ export function useWindowEvents({
         position = { x: position.x / scaleFactor, y: position.y / scaleFactor };
       }
 
-      if (!isWindowMovingRef.current && !getIsWindowMovingByPlugin()) {
+      if (!isWindowMovingRef.current && !isProgrammaticMoveInProgress) {
         onWindowPositionChangeRef.current(position);
         logger.info(`Window position saved: ${position.x}, ${position.y}`);
       }
@@ -118,7 +118,7 @@ export function useWindowEvents({
             isWindowMovingRef.current = false;
             logger.debug("Window move end");
 
-            if (!getIsWindowMovingByPlugin()) {
+            if (!isProgrammaticMoveInProgress) {
               await saveWindowPosition(position);
             }
           }, 200);
