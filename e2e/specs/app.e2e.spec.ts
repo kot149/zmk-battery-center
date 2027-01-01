@@ -105,6 +105,82 @@ test("collapsed state is restored from the monitor snapshot", async ({ page, con
   await reloadedPage.close();
 });
 
+test.describe("taskbar battery selection", () => {
+  test.use({
+    seed: {
+      ...baseSeed,
+      batteryById: {
+        "kbd-1": [
+          { battery_level: null, user_description: null },
+          { battery_level: 60, user_description: "Left" },
+          { battery_level: 50, user_description: "Right" },
+        ],
+      },
+    },
+  });
+
+  test("replaces the dongle with the right battery and remembers the pair", async ({ page }) => {
+    await addFirstDevice(page);
+    const central = page.getByTestId(batteryLevelTestId("kbd-1", "Central"));
+    await expect(central).toHaveText("N/A");
+    const hide = page.getByRole("button", { name: "Hide Central" });
+    const settings = page.getByRole("button", { name: "Settings" });
+    await settings.hover();
+    await expect(hide).toHaveCSS("opacity", "0");
+    await central.hover();
+    await expect(hide).toHaveCSS("opacity", "1");
+    await hide.click();
+    await expect(central).toBeHidden();
+    await page.reload();
+    await expect(page.getByTestId(batteryLevelTestId("kbd-1", "Left"))).toHaveText("60%");
+    await expect(page.getByTestId(batteryLevelTestId("kbd-1", "Right"))).toHaveText("50%");
+    await expect(central).toBeHidden();
+    const summary = page.getByText("1 hidden part", { exact: true });
+    const chevron = summary.locator("svg");
+    await settings.hover();
+    await expect(chevron).toHaveCSS("opacity", "0");
+    await summary.hover();
+    await expect(chevron).toHaveCSS("opacity", "1");
+    await summary.click();
+    await settings.hover();
+    await expect(chevron).toHaveCSS("opacity", "1");
+    await expect(central).toBeVisible();
+    await expect(central).toHaveText("N/A");
+    await central.hover();
+    await page.getByRole("button", { name: "Show Central" }).click();
+    await expect(page.getByText("1 hidden part")).toHaveCount(0);
+    await expect(central).toBeVisible();
+
+    await page.getByRole("button", { name: "Hide Left" }).click();
+    await page.getByText("1 hidden part", { exact: true }).click();
+    const hidden = page.locator("details");
+    await expect(hidden.getByText("Left", { exact: true })).toBeVisible();
+    await expect(hidden.getByText("60%")).toBeVisible();
+  });
+
+  test("keeps keyboard focus when hiding and restoring a battery", async ({ page }) => {
+    await addFirstDevice(page);
+    const hide = page.getByRole("button", { name: "Hide Left" });
+    await hide.press("Enter");
+    const summary = page.getByText("1 hidden part", { exact: true });
+    await expect(summary).toBeFocused();
+    await summary.press("Enter");
+    await page.getByRole("button", { name: "Show Left" }).press("Enter");
+    await expect(hide).toBeFocused();
+  });
+
+  test("keeps the keyboard out of device controls while viewing history", async ({ page }) => {
+    await addFirstDevice(page);
+    const chart = page.getByRole("button", { name: "Show battery history chart" });
+    await chart.press("Enter");
+    await expect(page.getByRole("button", { name: "Chart settings" })).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("button", { name: "Close", exact: true })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(chart).toBeFocused();
+  });
+});
+
 test.describe("numeric monitor reload", () => {
   test.use({
     seed: {

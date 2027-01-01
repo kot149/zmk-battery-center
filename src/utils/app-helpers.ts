@@ -1,4 +1,5 @@
 import type { BatteryInfo } from "./ble";
+import { batteryPartId } from "./battery-labels";
 
 export type RegisteredDevice = {
   id: string;
@@ -13,7 +14,13 @@ export type RegisteredDevice = {
   connectionObservedAtUnixMs?: number | null;
   /** Custom display names per part; keys match battery history user_description (null → "Central"). */
   batteryPartLabels?: Record<string, string>;
+  hiddenBatteryParts?: string[];
 };
+
+export function getVisibleBatteryInfos({ batteryInfos, hiddenBatteryParts }: RegisteredDevice) {
+  if (!hiddenBatteryParts?.length) return batteryInfos;
+  return batteryInfos.filter((info) => !hiddenBatteryParts.includes(batteryPartId(info)));
+}
 
 export function isValidBatteryLevel(level: unknown): level is number {
   return typeof level === "number" && Number.isInteger(level) && level >= 0 && level <= 100;
@@ -144,6 +151,7 @@ export function normalizeLoadedDevices(raw: unknown): RegisteredDevice[] {
           return {
             battery_level: level,
             user_description: userDesc ?? null,
+            ...(typeof info.part_id === "string" ? { part_id: info.part_id } : {}),
             observed_at_unix_ms: normalizeObservedTimestamp(info.observed_at_unix_ms),
             last_read_succeeded: false,
           };
@@ -157,6 +165,9 @@ export function normalizeLoadedDevices(raw: unknown): RegisteredDevice[] {
     };
     const displayName = normalizeDeviceDisplayName(d.displayName);
     const batteryPartLabels = normalizeBatteryPartLabels(d.batteryPartLabels);
+    const parts = Array.isArray(d.hiddenBatteryParts)
+      ? d.hiddenBatteryParts.filter((part): part is string => typeof part === "string")
+      : [];
     const base: RegisteredDevice = {
       id: extractFromDeviceId(rawId),
       name: extractFromDeviceId(rawName),
@@ -170,6 +181,7 @@ export function normalizeLoadedDevices(raw: unknown): RegisteredDevice[] {
       ...base,
       ...(displayName !== undefined ? { displayName } : {}),
       ...(batteryPartLabels !== undefined ? { batteryPartLabels } : {}),
+      ...(parts.length ? { hiddenBatteryParts: [...new Set(parts)] } : {}),
     };
   });
 }

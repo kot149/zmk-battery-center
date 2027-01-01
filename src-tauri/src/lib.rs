@@ -74,6 +74,7 @@ pub fn run() {
             monitor::monitor_remove_device,
             monitor::monitor_set_device_display_name,
             monitor::monitor_set_part_label,
+            monitor::monitor_set_part_hidden,
             monitor::monitor_set_device_collapsed,
             monitor::monitor_reorder_devices,
             monitor::monitor_reload,

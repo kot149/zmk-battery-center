@@ -326,6 +326,17 @@
           else delete device.batteryPartLabels;
         });
       }
+      if (cmd === "monitor_set_part_hidden") {
+        return commit(() => {
+          const device = state.registeredDevices.find((candidate) => candidate.id === args.id);
+          if (!device) return;
+          const hidden = new Set(device.hiddenBatteryParts);
+          if (args.hidden) hidden.add(args.part);
+          else hidden.delete(args.part);
+          if (hidden.size) device.hiddenBatteryParts = [...hidden];
+          else delete device.hiddenBatteryParts;
+        });
+      }
       if (cmd === "monitor_set_device_collapsed") {
         return commit(() => {
           const device = state.registeredDevices.find((candidate) => candidate.id === args.id);

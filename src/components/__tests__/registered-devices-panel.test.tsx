@@ -61,6 +61,34 @@ async function openDeviceMenu(user: ReturnType<typeof userEvent.setup>, deviceNa
 }
 
 describe("RegisteredDevicesPanel", () => {
+  it("restores only the selected battery when three labels read Central", async () => {
+    const onSetPartHidden = vi.fn();
+    const device = {
+      ...sampleDevice,
+      batteryInfos: [
+        { battery_level: 60, user_description: null },
+        { battery_level: 50, user_description: null, part_id: "~2:" },
+        { battery_level: 40, user_description: "Central", part_id: "~1:Central" },
+      ],
+      hiddenBatteryParts: ["~2:"],
+    };
+    const user = userEvent.setup();
+    render(
+      <RegisteredDevicesPanel
+        registeredDevices={[device]}
+        setRegisteredDevices={vi.fn()}
+        onSetPartHidden={onSetPartHidden}
+      />,
+    );
+    await user.click(screen.getByText("1 hidden part"));
+    const details = screen.getByText("1 hidden part").closest("details")!;
+    expect(within(details).getByText("50%")).toBeTruthy();
+    expect(within(details).queryByText("60%")).toBeNull();
+    expect(within(details).queryByText("40%")).toBeNull();
+    await user.click(within(details).getByRole("button", { name: "Show Central" }));
+    expect(onSetPartHidden).toHaveBeenCalledWith(device.id, "~2:", false);
+  });
+
   it("renders device rows with battery percentage", () => {
     render(
       <RegisteredDevicesPanel registeredDevices={[sampleDevice]} setRegisteredDevices={vi.fn()} />,

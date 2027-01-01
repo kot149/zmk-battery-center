@@ -108,55 +108,23 @@ fn device_payload(
     device: &MonitorDevice,
     components: Vec<TrayIconComponent>,
 ) -> TrayBatteryPayload {
-    let first = device.battery_infos.first();
-    let second = device.battery_infos.get(1);
-    match device.battery_infos.len() {
-        0 => TrayBatteryPayload {
-            enabled: true,
-            components,
-            row_count: 1,
-            central_percent: None,
-            peripheral_percent: None,
-            central_label: Some(glyph_for_info(
-                None,
-                'C',
-                device.battery_part_labels.as_ref(),
-            )),
-            peripheral_label: None,
-            disconnected: device.is_disconnected,
-        },
-        1 => TrayBatteryPayload {
-            enabled: true,
-            components,
-            row_count: 1,
-            central_percent: first.and_then(|info| info.battery_level),
-            peripheral_percent: None,
-            central_label: Some(glyph_for_info(
-                first,
-                'C',
-                device.battery_part_labels.as_ref(),
-            )),
-            peripheral_label: None,
-            disconnected: device.is_disconnected,
-        },
-        _ => TrayBatteryPayload {
-            enabled: true,
-            components,
-            row_count: 2,
-            central_percent: first.and_then(|info| info.battery_level),
-            peripheral_percent: second.and_then(|info| info.battery_level),
-            central_label: Some(glyph_for_info(
-                first,
-                'C',
-                device.battery_part_labels.as_ref(),
-            )),
-            peripheral_label: Some(glyph_for_info(
-                second,
-                'P',
-                device.battery_part_labels.as_ref(),
-            )),
-            disconnected: device.is_disconnected,
-        },
+    let mut infos = device
+        .battery_infos
+        .iter()
+        .filter(|info| !device.is_part_hidden(info));
+    let first = infos.next();
+    let second = infos.next();
+    let labels = device.battery_part_labels.as_ref();
+    let enabled = first.is_some() || device.hidden_battery_parts.is_empty();
+    TrayBatteryPayload {
+        enabled,
+        components,
+        row_count: if second.is_some() { 2 } else { 1 },
+        central_percent: first.and_then(|info| info.battery_level),
+        peripheral_percent: second.and_then(|info| info.battery_level),
+        central_label: enabled.then(|| glyph_for_info(first, 'C', labels)),
+        peripheral_label: second.map(|info| glyph_for_info(Some(info), 'P', labels)),
+        disconnected: device.is_disconnected,
     }
 }
 
@@ -168,6 +136,7 @@ fn taskbar_payload(snapshot: &MonitorSnapshot) -> Option<TrayBatteryPayload> {
         .iter()
         .any(|component| *component != TrayIconComponent::AppIcon)
         .then(|| device_payload(device, components))
+        .filter(|payload| payload.enabled)
 }
 
 pub fn refresh(app: &AppHandle, snapshot: &MonitorSnapshot) -> Result<(), String> {
@@ -210,6 +179,7 @@ mod tests {
             connection_status_known: Some(true),
             connection_observed_at_unix_ms: Some(1),
             battery_part_labels: None,
+            hidden_battery_parts: Default::default(),
             extra: serde_json::Map::new(),
         }
     }
@@ -218,6 +188,7 @@ mod tests {
         MonitorBatteryInfo {
             battery_level: level,
             user_description: description.map(ToOwned::to_owned),
+            part_id: None,
             observed_at_unix_ms: Some(1),
             last_read_succeeded: level.is_some(),
         }
@@ -313,6 +284,63 @@ mod tests {
         assert_eq!(payload.central_label.as_deref(), Some("C"));
         assert_eq!(payload.peripheral_label.as_deref(), Some("P"));
         assert_eq!(payload.components, vec![TrayIconComponent::BatteryPercent]);
+    }
+
+    #[test]
+    fn hiding_the_middle_battery_keeps_the_first_and_third() {
+        let mut keyboard = device(vec![
+            info(Some(70), None),
+            info(Some(60), Some("Left")),
+            info(Some(50), Some("Right")),
+        ]);
+        keyboard.hidden_battery_parts.insert("Left".into());
+        let state = snapshot(
+            json!({"trayIconComponents": ["batteryPercent"]}),
+            vec![keyboard],
+        );
+        let payload = taskbar_payload(&state).unwrap();
+        assert_eq!(payload.central_label.as_deref(), Some("C"));
+        assert_eq!(payload.central_percent, Some(70));
+        assert_eq!(payload.peripheral_label.as_deref(), Some("R"));
+        assert_eq!(payload.peripheral_percent, Some(50));
+    }
+
+    #[test]
+    fn selected_parts_follow_device_order_and_keep_their_own_labels() {
+        let mut keyboard = device(vec![
+            info(None, None),
+            info(Some(60), Some("Peripheral 0")),
+            info(Some(50), Some("Peripheral 1")),
+        ]);
+        keyboard.battery_part_labels = Some(HashMap::from([
+            ("Peripheral 0".into(), "Left".into()),
+            ("Peripheral 1".into(), "Right".into()),
+        ]));
+        keyboard.hidden_battery_parts.insert("Central".into());
+        let mut state = snapshot(
+            json!({"trayIconComponents": ["batteryPercent"]}),
+            vec![keyboard],
+        );
+        let payload = taskbar_payload(&state).unwrap();
+        assert_eq!(payload_from_snapshot(&state), payload);
+        assert_eq!(payload.row_count, 2);
+        assert_eq!(payload.central_percent, Some(60));
+        assert_eq!(payload.central_label.as_deref(), Some("L"));
+        assert_eq!(payload.peripheral_percent, Some(50));
+        assert_eq!(payload.peripheral_label.as_deref(), Some("R"));
+
+        state.devices[0].battery_infos.remove(1);
+        let payload = taskbar_payload(&state).unwrap();
+        assert_eq!(payload.row_count, 1);
+        assert_eq!(payload.central_percent, Some(50));
+        assert_eq!(payload.central_label.as_deref(), Some("R"));
+        assert_eq!(payload.peripheral_percent, None);
+
+        state.devices[0]
+            .hidden_battery_parts
+            .insert("Peripheral 1".into());
+        assert_eq!(taskbar_payload(&state), None);
+        assert!(!payload_from_snapshot(&state).enabled);
     }
 
     #[test]

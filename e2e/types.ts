@@ -12,6 +12,7 @@ export type MockRegisteredDevice = {
   id: string;
   name: string;
   batteryInfos: MockBatteryInfo[];
+  hiddenBatteryParts?: string[];
   isDisconnected: boolean;
   isCollapsed?: boolean;
 };

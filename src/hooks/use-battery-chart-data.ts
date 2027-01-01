@@ -20,11 +20,14 @@ function compareSequence(left: string, right: string): number {
   return a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
 }
 
-function groupRecords(records: BatteryHistoryRecord[]): GroupedHistory {
+function groupRecords(records: BatteryHistoryRecord[], centralId: string): GroupedHistory {
   const grouped = new Map<string, BatteryHistoryRecord[]>();
   for (const record of records) {
     if (record.battery_level === 0) continue;
-    const key = record.user_description || "Central";
+    const key =
+      !record.user_description || record.user_description === "Central"
+        ? centralId
+        : record.user_description;
     const part = grouped.get(key) ?? [];
     part.push(record);
     grouped.set(key, part);
@@ -57,12 +60,17 @@ export function useBatteryChartData(options: {
   smoothingWindow: number;
 }): {
   recordedData: ChartRow[];
-  allKeys: string[];
+  visibleKeys: string[];
   isLoading: boolean;
   error: string | null;
   hasHistory: boolean;
 } {
   const { device, rangeMs, customRange, smoothingWindow } = options;
+  // Older recordings used "Central" for both unnamed and explicitly named batteries.
+  const centralId = device.batteryInfos.some((info) => info.user_description === null)
+    ? "Central"
+    : (device.batteryInfos.find((info) => info.user_description === "Central")?.part_id ??
+      "Central");
   const [grouped, setGrouped] = useState<GroupedHistory>(new Map());
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -111,6 +119,7 @@ export function useBatteryChartData(options: {
       setGrouped(
         groupRecords(
           retainHistoryForChart(records, rangeMs, customRange, smoothingWindow, Date.now()),
+          centralId,
         ),
       );
     } catch (e) {
@@ -128,7 +137,7 @@ export function useBatteryChartData(options: {
         }
       }
     }
-  }, [device.name, device.id, rangeMs, customRange, smoothingWindow]);
+  }, [device.name, device.id, rangeMs, customRange, smoothingWindow, centralId]);
 
   useEffect(() => {
     loadRef.current = load;
@@ -198,6 +207,7 @@ export function useBatteryChartData(options: {
               rangeRef.current.smoothingWindow,
               Date.now(),
             ),
+            centralId,
           );
         });
       }
@@ -232,19 +242,26 @@ export function useBatteryChartData(options: {
       unlistenHistory?.();
       unlistenShown?.();
     };
-  }, [device.id]);
+  }, [device.id, centralId]);
 
   // ── Derived data ───────────────────────────────────
-  const allKeys = useMemo(() => [...grouped.keys()], [grouped]);
+  // Snapshots recreate the array even when the visibility settings haven't changed.
+  const hiddenIds = JSON.stringify(device.hiddenBatteryParts);
+  const visibleKeys = useMemo(() => {
+    const keys = [...grouped.keys()];
+    if (!hiddenIds) return keys;
+    const hidden = new Set<string>(JSON.parse(hiddenIds));
+    return keys.filter((key) => !hidden.has(key));
+  }, [grouped, hiddenIds]);
 
   const smoothedByKey = useMemo<Map<string, BatteryHistoryRecord[]>>(() => {
     const out = new Map<string, BatteryHistoryRecord[]>();
-    for (const key of allKeys) {
+    for (const key of visibleKeys) {
       const raw = grouped.get(key) ?? [];
       out.set(key, smoothingWindow > 0 ? smooth(raw, smoothingWindow) : raw);
     }
     return out;
-  }, [grouped, allKeys, smoothingWindow]);
+  }, [grouped, visibleKeys, smoothingWindow]);
 
   const recordedData = useMemo<ChartRow[]>(() => {
     const now = Date.now();
@@ -264,7 +281,7 @@ export function useBatteryChartData(options: {
 
     const tsMap = new Map<number, ChartRow>();
 
-    for (const key of allKeys) {
+    for (const key of visibleKeys) {
       const smoothed = smoothedByKey.get(key) ?? [];
       for (const r of smoothed) {
         const ts = new Date(r.timestamp).getTime();
@@ -278,11 +295,11 @@ export function useBatteryChartData(options: {
     }
 
     return [...tsMap.values()].sort((a, b) => a.timestamp - b.timestamp);
-  }, [smoothedByKey, allKeys, rangeMs, customRange]);
+  }, [smoothedByKey, visibleKeys, rangeMs, customRange]);
 
   return {
     recordedData,
-    allKeys,
+    visibleKeys,
     isLoading,
     error,
     hasHistory: grouped.size > 0,

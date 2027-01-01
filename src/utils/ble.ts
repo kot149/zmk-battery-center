@@ -20,6 +20,7 @@ export type BleDeviceInfo = {
 export type BatteryInfo = {
   battery_level: number | null;
   user_description: string | null;
+  part_id?: string;
   observed_at_unix_ms?: number | null;
   last_read_succeeded?: boolean;
 };
