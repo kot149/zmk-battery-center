@@ -72,7 +72,8 @@ curl -fsSL https://raw.githubusercontent.com/kot149/zmk-battery-center/main/scri
 [View install script](scripts/install_linux.sh)
 
 You will be prompted to select the package format from AppImage, .deb, or .rpm.
-AppImage installs to `~/.local/bin/zmk-battery-center.AppImage`. Debian and RPM packages install system-wide via `sudo` and usually add a desktop entry.
+AppImage installs to `~/.local/bin/zmk-battery-center.AppImage` and adds `zmk-battery-center` to your application menu.
+Debian and RPM packages install system-wide via `sudo` and usually add a desktop entry.
 
 ### Install manually
 

@@ -155,6 +155,38 @@ verify_checksum() {
   echo "Checksum verified."
 }
 
+register_appimage() {
+  local dest="$1"
+  local data_dir="${XDG_DATA_HOME:-${HOME}/.local/share}"
+  local desktop="${data_dir}/applications/${APP_NAME}.desktop"
+  local icon="${data_dir}/icons/${APP_NAME}.png"
+
+  # The top-level AppImage entries are symlinks. Extract their targets directly.
+  local desktop_path="usr/share/applications/${APP_NAME}.desktop"
+  local icon_path="usr/share/icons/hicolor/256x256@2/apps/${APP_NAME}.png"
+  (
+    cd "${TMP_DIR}"
+    "${dest}" --appimage-extract "${desktop_path}" >/dev/null
+    "${dest}" --appimage-extract "${icon_path}" >/dev/null
+  )
+
+  # Exec arguments are unescaped twice: first as a desktop string, then as a command line.
+  local exec_path
+  exec_path=$(printf '%s' "${dest}" | sed 's/["`$\\]/\\&/g; s/\\/\\\\/g; s/%/%%/g')
+  EXEC_LINE="Exec=\"${exec_path}\"" ICON_LINE="Icon=${icon//\\/\\\\}" \
+    awk '
+      /^Exec=/ { $0 = ENVIRON["EXEC_LINE"] }
+      /^Icon=/ { $0 = ENVIRON["ICON_LINE"] }
+      { print }
+    ' "${TMP_DIR}/squashfs-root/${desktop_path}" > "${TMP_DIR}/${APP_NAME}.desktop"
+
+  mkdir -p "${data_dir}/applications" "${data_dir}/icons"
+  mv "${TMP_DIR}/squashfs-root/${icon_path}" "${icon}"
+  mv "${TMP_DIR}/${APP_NAME}.desktop" "${desktop}"
+  echo "Installed launcher to: ${desktop}"
+  echo "Run: \"${dest}\""
+}
+
 install_appimage() {
   local out="${TMP_DIR}/${APPIMAGE_FILENAME}"
   download "$(release_url "${APPIMAGE_FILENAME}")" "${out}"
@@ -165,7 +197,7 @@ install_appimage() {
   mv "${out}" "${dest}"
   chmod +x "${dest}"
   echo "Installed AppImage to: ${dest}"
-  echo "Run: ${dest}"
+  register_appimage "${dest}"
 }
 
 install_deb() {
